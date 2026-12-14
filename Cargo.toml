@@ -1,0 +1,46 @@
+[package]
+name = "narrator"
+version = "0.7.0-glass"
+edition = "2024" # rust-glass needs Rust 1.90+; let-chains in its API are edition 2024
+rust-version = "1.90"
+
+# Stage 1 dependencies. Added back in later stages as their modules are ported:
+#   global-hotkey, whisper-rs + ureq (transcribe)
+[features]
+# Speech recognition for read-along. Needs a C++ toolchain (cmake, clang) to build whisper.cpp.
+# Build without it (`--no-default-features`) to work on the UI alone; transcripts that already
+# exist on disk still display.
+default = ["whisper", "window-control"]
+whisper = ["dep:whisper-rs", "dep:ureq"]
+# Lets mini mode resize the window and stay on top (see src/window.rs). Without it, mini mode
+# only switches to the compact layout.
+window-control = ["dep:winit"]
+
+[dependencies]
+global-hotkey = "0.6"
+winit = { version = "0.30.13", optional = true }
+whisper-rs = { version = "0.14", optional = true }
+ureq = { version = "2", optional = true }
+# Pinned exactly: window.rs depends on how 0.4.0 stores its window (see the safety note there).
+rust-glass = "=0.4.0"
+rodio = { version = "0.21", default-features = false, features = ["playback", "symphonia-all"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "5"
+rfd = "0.15"
+lofty = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
+
+# Loading system fonts and shaping text is slow in unoptimized dependencies.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+[patch.crates-io]
+whisper-rs-sys = { path = "vendor/whisper-rs-sys" }

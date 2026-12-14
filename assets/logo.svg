@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="slab" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#34405e"/><stop offset="0.55" stop-color="#1c2640"/><stop offset="1" stop-color="#0d1427"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0.22" cy="0.12" r="0.75">
+      <stop offset="0" stop-color="#818cf8" stop-opacity="0.55"/><stop offset="1" stop-color="#818cf8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0.85" cy="0.95" r="0.7">
+      <stop offset="0" stop-color="#a78bfa" stop-opacity="0.38"/><stop offset="1" stop-color="#a78bfa" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.30"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.75"/><stop offset="0.45" stop-color="#ffffff" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#c7d2fe" stop-opacity="0.40"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#c7d2fe"/><stop offset="0.5" stop-color="#818cf8"/><stop offset="1" stop-color="#a78bfa"/>
+    </linearGradient>
+    <linearGradient id="spine" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#e0e7ff"/><stop offset="1" stop-color="#818cf8"/>
+    </linearGradient>
+    <linearGradient id="mark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fcd98a"/><stop offset="1" stop-color="#e8a849"/>
+    </linearGradient>
+    <clipPath id="sq"><rect x="112" y="112" width="800" height="800" rx="228"/></clipPath>
+  </defs>
+
+  <!-- glass slab -->
+  <rect x="112" y="112" width="800" height="800" rx="228" fill="url(#slab)"/>
+  <g clip-path="url(#sq)">
+    <rect x="112" y="112" width="800" height="800" fill="url(#glowA)"/>
+    <rect x="112" y="112" width="800" height="800" fill="url(#glowB)"/>
+    <ellipse cx="512" cy="150" rx="470" ry="250" fill="url(#sheen)"/>
+  </g>
+  <rect x="113.5" y="113.5" width="797" height="797" rx="226.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+
+  <!-- sound wave (the N's diagonal): audio bars whose centres step down the diagonal -->
+  <rect x="380.5" y="324.0" width="35.0" height="120.0" rx="17.5" fill="#0a0f1f" fill-opacity="0.35"/>
+  <rect x="380.5" y="312.0" width="35.0" height="120.0" rx="17.5" fill="url(#wave)"/>
+  <rect x="385.5" y="320.0" width="5" height="104.0" rx="2.5" fill="#ffffff" fill-opacity="0.42"/>
+  <rect x="425.5" y="348.5" width="35.0" height="183.0" rx="17.5" fill="#0a0f1f" fill-opacity="0.35"/>
+  <rect x="425.5" y="336.5" width="35.0" height="183.0" rx="17.5" fill="url(#wave)"/>
+  <rect x="430.5" y="344.5" width="5" height="167.0" rx="2.5" fill="#ffffff" fill-opacity="0.42"/>
+  <rect x="470.5" y="427.0" width="35.0" height="138.0" rx="17.5" fill="#0a0f1f" fill-opacity="0.35"/>
+  <rect x="470.5" y="415.0" width="35.0" height="138.0" rx="17.5" fill="url(#wave)"/>
+  <rect x="475.5" y="423.0" width="5" height="122.0" rx="2.5" fill="#ffffff" fill-opacity="0.42"/>
+  <rect x="515.5" y="454.5" width="35.0" height="195.0" rx="17.5" fill="#0a0f1f" fill-opacity="0.35"/>
+  <rect x="515.5" y="442.5" width="35.0" height="195.0" rx="17.5" fill="url(#wave)"/>
+  <rect x="520.5" y="450.5" width="5" height="179.0" rx="2.5" fill="#ffffff" fill-opacity="0.42"/>
+  <rect x="560.5" y="543.5" width="35.0" height="129.0" rx="17.5" fill="#0a0f1f" fill-opacity="0.35"/>
+  <rect x="560.5" y="531.5" width="35.0" height="129.0" rx="17.5" fill="url(#wave)"/>
+  <rect x="565.5" y="539.5" width="5" height="113.0" rx="2.5" fill="#ffffff" fill-opacity="0.42"/>
+  <rect x="605.5" y="581.5" width="35.0" height="165.0" rx="17.5" fill="#0a0f1f" fill-opacity="0.35"/>
+  <rect x="605.5" y="569.5" width="35.0" height="165.0" rx="17.5" fill="url(#wave)"/>
+  <rect x="610.5" y="577.5" width="5" height="149.0" rx="2.5" fill="#ffffff" fill-opacity="0.42"/>
+
+  <!-- left stem: book spine with page bands -->
+  <rect x="292" y="296" width="82" height="432" rx="20" fill="#0a0f1f" fill-opacity="0.35" transform="translate(0 14)"/>
+  <rect x="292" y="296" width="82" height="432" rx="20" fill="url(#spine)"/>
+  <rect x="292" y="296" width="82" height="432" rx="20" fill="none" stroke="#ffffff" stroke-opacity="0.45" stroke-width="2.5"/>
+  <rect x="292" y="352" width="82" height="9" fill="#3b3f8f" fill-opacity="0.55"/>
+  <rect x="292" y="664" width="82" height="9" fill="#3b3f8f" fill-opacity="0.55"/>
+  <rect x="306" y="312" width="9" height="400" rx="4.5" fill="#ffffff" fill-opacity="0.55"/>
+
+  <!-- right stem: bookmark ribbon with a swallow-tail notch -->
+  <path d="M650,310 a22,22 0 0 1 22,-22 h46 a22,22 0 0 1 22,22 V736 L695,682 L650,736 Z" fill="#0a0f1f" fill-opacity="0.35" transform="translate(0 14)"/>
+  <path d="M650,310 a22,22 0 0 1 22,-22 h46 a22,22 0 0 1 22,22 V736 L695,682 L650,736 Z" fill="url(#mark)"/>
+  <path d="M650,310 a22,22 0 0 1 22,-22 h46 a22,22 0 0 1 22,22 V736 L695,682 L650,736 Z" fill="none" stroke="#ffffff" stroke-opacity="0.5" stroke-width="2.5"/>
+  <rect x="664" y="304" width="9" height="360" rx="4.5" fill="#ffffff" fill-opacity="0.5"/>
+</svg>
