@@ -1,6 +1,6 @@
 [package]
 name = "narrator"
-version = "0.7.0-glass"
+version = "0.7.1-glass"
 edition = "2024" # rust-glass needs Rust 1.90+; let-chains in its API are edition 2024
 rust-version = "1.90"
 
@@ -11,7 +11,7 @@ rust-version = "1.90"
 # Build without it (`--no-default-features`) to work on the UI alone; transcripts that already
 # exist on disk still display.
 default = ["whisper", "window-control"]
-whisper = ["dep:whisper-rs", "dep:ureq"]
+whisper = ["dep:whisper-rs"]
 # Lets mini mode resize the window and stay on top (see src/window.rs). Without it, mini mode
 # only switches to the compact layout.
 window-control = ["dep:winit"]
@@ -20,7 +20,7 @@ window-control = ["dep:winit"]
 global-hotkey = "0.6"
 winit = { version = "0.30.13", optional = true }
 whisper-rs = { version = "0.14", optional = true }
-ureq = { version = "2", optional = true }
+ureq = "2"
 # Pinned exactly: window.rs depends on how 0.4.0 stores its window (see the safety note there).
 rust-glass = "=0.4.0"
 rodio = { version = "0.21", default-features = false, features = ["playback", "symphonia-all"] }

@@ -7,7 +7,7 @@ use crate::{
     library::{CoverWorker, EXTS, fmt, progress, remaining_secs},
     mini::MiniMode,
     readalong::{RaAct, ReadAlong},
-    session::{Session, open_in_file_manager},
+    session::{Session, open_in_file_manager, open_url},
     tag_editor::{CoverAction, TagEditorState, read_extended_tags},
     tag_view::{self, TagAct},
     theme::{
@@ -15,6 +15,7 @@ use crate::{
         contrast_text, paint_backdrop,
     },
     transcribe::{self, Model},
+    updater::{self, UpdateEvent, UpdateState},
     viz::{SHORT, Visualizer},
     vocab_view::{self, VocabUi},
     window::WindowCtl,
@@ -82,6 +83,9 @@ pub struct Narrator {
     folder_cache: Option<(PathBuf, Vec<PathBuf>, Vec<PathBuf>)>,
     applied: Option<(ThemePreset, [u8; 3])>,
     pending_open: Option<PathBuf>,
+    update_state: UpdateState,
+    update_rx: Option<mpsc::Receiver<UpdateEvent>>,
+    about_detail: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -215,6 +219,9 @@ impl Narrator {
             folder_cache: None,
             applied: None,
             pending_open: std::env::args_os().nth(1).map(PathBuf::from),
+            update_state: UpdateState::Idle,
+            update_rx: None,
+            about_detail: None,
         }
     }
 
@@ -1426,6 +1433,111 @@ impl Narrator {
                 if r.changed { self.s.set_volume(v); }
                 if r.released { self.s.persist_state(); }
             });
+            ui.space(12.0);
+            section(ui, "Check for Updates", |ui| {
+                ui.caption(&format!("Installed version: {}", env!("CARGO_PKG_VERSION")));
+                let state = self.update_state.clone();
+                match state {
+                    UpdateState::Idle => {
+                        ui.secondary("Check GitHub Releases for a newer version of Narrator.");
+                        if ui.button("Check for Updates").clicked() {
+                            self.update_state = UpdateState::Checking;
+                            self.update_rx = Some(updater::check_in_background(env!("CARGO_PKG_VERSION")));
+                        }
+                    }
+                    UpdateState::Checking => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.secondary("Checking GitHub Releases...");
+                        });
+                    }
+                    UpdateState::UpToDate { tag } => {
+                        ui.label(&format!("You're up to date (latest release: {tag})."));
+                        ui.horizontal(|ui| {
+                            if ui.button("Check Again").clicked() {
+                                self.update_state = UpdateState::Checking;
+                                self.update_rx = Some(updater::check_in_background(env!("CARGO_PKG_VERSION")));
+                            }
+                            if ui.link("View Releases").clicked() {
+                                let _ = open_url(updater::RELEASES_URL);
+                            }
+                        });
+                    }
+                    UpdateState::Available { tag, page_url, download_url, asset_name } => {
+                        ui.strong(&format!("Update available: {tag}"));
+                        ui.horizontal(|ui| {
+                            if let (Some(url), Some(name)) = (download_url, asset_name) {
+                                if ui.prominent_button(&format!("Download & Update ({name})")).clicked() {
+                                    self.update_state = UpdateState::Downloading;
+                                    self.update_rx = Some(updater::download_in_background(url, name));
+                                }
+                            }
+                            if ui.button("Open Release Page").clicked() {
+                                let _ = open_url(&page_url);
+                            }
+                        });
+                    }
+                    UpdateState::Downloading => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.secondary("Downloading update...");
+                        });
+                    }
+                    UpdateState::Error(msg) => {
+                        ui.secondary(&msg);
+                        ui.horizontal(|ui| {
+                            if ui.button("Retry").clicked() {
+                                self.update_state = UpdateState::Checking;
+                                self.update_rx = Some(updater::check_in_background(env!("CARGO_PKG_VERSION")));
+                            }
+                            if ui.link("Open Releases Page").clicked() {
+                                let _ = open_url(updater::RELEASES_URL);
+                            }
+                        });
+                    }
+                }
+            });
+            ui.space(12.0);
+            section(ui, "About", |ui| {
+                let logo = self.logo;
+                ui.horizontal(|ui| {
+                    if let Some(id) = logo {
+                        let r = ui.allocate_response(vec2(84.0, 84.0), Sense::Hover);
+                        ui.painter().image(r.rect, Corner::Radius(18.0), id, rect(0.0, 0.0, 1.0, 1.0), Color::WHITE);
+                        ui.space(8.0);
+                    }
+                    let col_w = ui.available_width().max(180.0);
+                    ui.vertical(col_w, |ui| {
+                        ui.subheading("Narrator 3.0");
+                        ui.secondary(&format!("Version {}", env!("CARGO_PKG_VERSION")));
+                        ui.space(4.0);
+                        ui.label("A modern glassmorphic desktop audiobook player, Whisper read-along transcriber, and vocabulary trainer built in Rust.");
+                        ui.space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.link("Website").clicked() { let _ = open_url(updater::WEBSITE_URL); }
+                            if ui.link("GitHub").clicked() { let _ = open_url(updater::REPO_URL); }
+                            if ui.link("Releases").clicked() { let _ = open_url(updater::RELEASES_URL); }
+                            if ui.link("License").clicked() {
+                                self.about_detail = if self.about_detail == Some("license") { None } else { Some("license") };
+                            }
+                            if ui.link("Credits").clicked() {
+                                self.about_detail = if self.about_detail == Some("credits") { None } else { Some("credits") };
+                            }
+                        });
+                    });
+                });
+                match self.about_detail {
+                    Some("license") => {
+                        ui.space(6.0);
+                        ui.caption("MIT License — Copyright (c) manusankar007. See LICENSE in the GitHub repository for full terms.");
+                    }
+                    Some("credits") => {
+                        ui.space(6.0);
+                        ui.caption("Built with Rust, rust-glass, rodio, whisper.cpp (whisper-rs), lofty, and winit.");
+                    }
+                    _ => {}
+                }
+            });
         });
     }
 
@@ -1578,6 +1690,34 @@ impl App for Narrator {
             self.s.library_replaced = false;
         }
         self.receive_covers(ctx);
+        if let Some(rx) = &self.update_rx {
+            match rx.try_recv() {
+                Ok(UpdateEvent::Checked(state)) => {
+                    self.update_state = state;
+                    self.update_rx = None;
+                }
+                Ok(UpdateEvent::Downloaded(Ok(path))) => {
+                    self.update_rx = None;
+                    self.update_state = UpdateState::Idle;
+                    if let Err(e) = std::process::Command::new(&path).spawn() {
+                        self.s.toast(format!("Downloaded to {}, failed to launch: {e}", path.display()));
+                    } else {
+                        self.s.toast("Launching update installer...");
+                    }
+                }
+                Ok(UpdateEvent::Downloaded(Err(e))) => {
+                    self.update_state = UpdateState::Error(e);
+                    self.update_rx = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.update_state = UpdateState::Error("Update check interrupted.".into());
+                    self.update_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint();
+                }
+            }
+        }
         for m in std::mem::take(&mut self.s.toasts) {
             ctx.toast(Some(Icon::Info), m);
         }

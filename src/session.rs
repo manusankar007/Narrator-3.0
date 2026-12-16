@@ -726,3 +726,22 @@ pub fn open_in_file_manager(path: &Path) -> std::io::Result<()> {
     let cmd = "xdg-open";
     std::process::Command::new(cmd).arg(path).spawn().map(|_| ())
 }
+
+/// Opens a web URL in the system default browser.
+pub fn open_url(url: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        return std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn()
+            .map(|_| ());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return std::process::Command::new("open").arg(url).spawn().map(|_| ());
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open").arg(url).spawn().map(|_| ())
+    }
+}

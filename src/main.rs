@@ -21,6 +21,7 @@ mod stretch;
 mod readalong;
 mod theme;
 mod transcribe;
+mod updater;
 mod viz;
 mod vocab;
 mod window;

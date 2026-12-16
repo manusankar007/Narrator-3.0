@@ -19,6 +19,7 @@
 #[path = "../src/stretch.rs"] mod stretch;
 #[path = "../src/theme.rs"] mod theme;
 #[path = "../src/transcribe.rs"] mod transcribe;
+#[path = "../src/updater.rs"] mod updater;
 #[path = "../src/viz.rs"] mod viz;
 #[path = "../src/vocab.rs"] mod vocab;
 #[path = "../src/vocab_view.rs"] mod vocab_view;
