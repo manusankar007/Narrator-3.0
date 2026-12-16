@@ -228,6 +228,7 @@ impl Session {
 
     pub fn play_index(&mut self, i: usize, start: f32, autoplay: bool) {
         self.play_until = None;
+        self.pos_override = None;
         let Some((path, known, cstart)) =
             self.entry.as_ref().and_then(|e| e.tracks.get(i)).map(|t| (t.path.clone(), t.dur, t.start))
         else {
@@ -385,6 +386,10 @@ impl Session {
     pub fn add_bookmark(&mut self) {
         let Some(e) = &self.entry else { return };
         let secs = self.pos() as u64;
+        if self.book.bookmarks.iter().any(|b| b.file == self.book.index && b.secs == secs) {
+            self.toast("Bookmark already exists.");
+            return;
+        }
         let name = e.tracks.get(self.book.index).map(|t| t.title.clone()).unwrap_or_else(|| format!("Track {}", self.book.index + 1));
         self.book.bookmarks.push(Bookmark { file: self.book.index, secs, note: format!("{} ({})", name, fmt(secs as f32)) });
         self.persist_state();
@@ -393,6 +398,10 @@ impl Session {
 
     pub fn go_bookmark(&mut self, i: usize) {
         if let Some(b) = self.book.bookmarks.get(i).cloned() {
+            if self.entry.as_ref().is_none_or(|e| b.file >= e.tracks.len()) {
+                self.toast("Bookmark track no longer exists.");
+                return;
+            }
             let w = self.wants_play;
             self.play_index(b.file, b.secs as f32, w);
         }

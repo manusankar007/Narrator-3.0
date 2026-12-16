@@ -1251,10 +1251,14 @@ impl Narrator {
             }
             ui.space(4.0);
             let w = ui.available_width();
-            let list_h = (ui.available_height() - 120.0).max(120.0);
+            let bm_list_h = if self.s.book.bookmarks.is_empty() {
+                24.0
+            } else {
+                (self.s.book.bookmarks.len() as f32 * 34.0).min(136.0)
+            };
+            let list_h = (ui.available_height() - (48.0 + bm_list_h)).max(96.0);
             ui.vertical(w, |ui| {
-                let _ = list_h;
-                ScrollArea::new().insets(0.0, 96.0).show_rows(ui, 36.0, e.tracks.len(), |ui, range| {
+                ScrollArea::new().height(list_h).show_rows(ui, 36.0, e.tracks.len(), |ui, range| {
                     for i in range {
                         let t = &e.tracks[i];
                         let r = ui.allocate_response(vec2(w, 36.0), Sense::Click);
@@ -1282,17 +1286,32 @@ impl Narrator {
                     }
                 });
             });
+            ui.space(4.0);
             ui.horizontal(|ui| {
                 ui.strong("Bookmarks");
                 if ui.button("Add").clicked() {
                     add_bm = true;
                 }
             });
-            for (i, b) in self.s.book.bookmarks.iter().enumerate().take(4) {
-                ui.horizontal(|ui| {
-                    if ui.button("Go").clicked() { seek_bm = Some(i); }
-                    ui.caption(&b.note);
-                    if ui.icon_button(Icon::Trash).clicked() { del_bm = Some(i); }
+            if self.s.book.bookmarks.is_empty() {
+                ui.caption("No bookmarks yet.");
+            } else {
+                ScrollArea::new().id("bookmarks_scroll").height(bm_list_h).show(ui, |ui| {
+                    for (i, b) in self.s.book.bookmarks.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if ui.button("Go").clicked() { seek_bm = Some(i); }
+                            let note_w = (ui.available_width() - 36.0).max(40.0);
+                            let l = ellipsize(ui, &b.note, &TextStyle::new(12.5), note_w);
+                            let r = ui.allocate_response(vec2(note_w, 28.0), Sense::Hover);
+                            let sc = ui.surface.secondary_color();
+                            ui.painter().text(
+                                vec2(r.rect.min.x, r.rect.center().y - l.size.y / 2.0),
+                                &l,
+                                sc,
+                            );
+                            if ui.icon_button(Icon::Trash).clicked() { del_bm = Some(i); }
+                        });
+                    }
                 });
             }
         });

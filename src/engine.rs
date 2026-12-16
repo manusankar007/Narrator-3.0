@@ -69,8 +69,8 @@ impl Engine {
         self.pos_us = Arc::new(AtomicU64::new(0));
         let stretched = StretchSource::new(decoder, Arc::clone(&self.speed), Arc::clone(&self.pos_us));
         sink.append(EqualizedSource::new(stretched, Arc::clone(&self.eq), Arc::clone(&self.tap)));
-        if start > 0.0 {
-            let _ = sink.try_seek(Duration::from_secs_f32(start));
+        if start > 0.0 && sink.try_seek(Duration::from_secs_f32(start)).is_ok() {
+            self.pos_us.store((start * 1e6) as u64, Ordering::Relaxed);
         }
         if autoplay {
             sink.play();
@@ -123,7 +123,10 @@ impl Engine {
     /// Seeks to an absolute position in the file (no clamping; the session owns chapter bounds).
     pub fn seek(&self, secs: f32) {
         if let Some(s) = &self.sink {
-            let _ = s.try_seek(Duration::from_secs_f32(secs.max(0.0)));
+            let secs = secs.max(0.0);
+            if s.try_seek(Duration::from_secs_f32(secs)).is_ok() {
+                self.pos_us.store((secs * 1e6) as u64, Ordering::Relaxed);
+            }
         }
     }
 
