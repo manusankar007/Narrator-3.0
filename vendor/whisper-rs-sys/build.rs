@@ -171,6 +171,9 @@ fn main() {
         .define("WHISPER_ALL_WARNINGS_3RD_PARTY", "OFF")
         .define("WHISPER_BUILD_TESTS", "OFF")
         .define("WHISPER_BUILD_EXAMPLES", "OFF")
+        // Narrator: disable host-specific SIMD detection (e.g. AVX-512 on CI runners) so
+        // release binaries run on all x86_64 devices without STATUS_ILLEGAL_INSTRUCTION.
+        .define("GGML_NATIVE", "OFF")
         .very_verbose(true)
         .pic(true);
 
@@ -255,12 +258,13 @@ fn main() {
         config.cxxflag("-DWHISPER_DEBUG");
     }
 
-    // Allow passing any WHISPER or CMAKE compile flags
+    // Allow passing any WHISPER, GGML, or CMAKE compile flags
     for (key, value) in env::vars() {
         let is_whisper_flag =
             key.starts_with("WHISPER_") && key != "WHISPER_DONT_GENERATE_BINDINGS";
+        let is_ggml_flag = key.starts_with("GGML_");
         let is_cmake_flag = key.starts_with("CMAKE_");
-        if is_whisper_flag || is_cmake_flag {
+        if is_whisper_flag || is_ggml_flag || is_cmake_flag {
             config.define(&key, &value);
         }
     }
