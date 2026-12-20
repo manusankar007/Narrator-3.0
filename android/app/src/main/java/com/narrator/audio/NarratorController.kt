@@ -65,6 +65,7 @@ class NarratorController(
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var pollJob: Job? = null
+    private var scanJob: Job? = null
     private var lastPersistElapsedMs = 0L
 
     private val playerListener = object : Player.Listener {
@@ -492,33 +493,65 @@ class NarratorController(
     }
 
     fun rescanLibrary() {
-        if (scanning) return
+        scanJob?.cancel()
         val imported = library.filter { it.rootUriString == LibraryScanner.IMPORTED_ROOT }
         if (saved.roots.isEmpty()) {
             library.clear()
             library.addAll(imported)
             StateStore.saveLibrary(context, library)
+            scanning = false
             return
         }
+        val previousById = library.associateBy { it.id }
         scanning = true
         showToast("Scanning folders...")
         val roots = saved.roots
-        scope.launch {
-            val scanned = withContext(Dispatchers.IO) {
-                LibraryScanner.scanRoots(context, roots)
+        scanJob = scope.launch {
+            // Phase 1: ultra-fast DocumentsContract folder discovery -> show books immediately!
+            val folders = withContext(Dispatchers.IO) {
+                LibraryScanner.discoverFolders(context, roots)
             }
+            val placeholders = folders.map { df ->
+                val id = LibraryScanner.fnv1aHex("${df.rootUriString}|${df.folderPath}")
+                LibraryScanner.placeholderEntry(df, previousById[id])
+            }
+            val merged = (placeholders + imported).distinctBy { it.id }.sortedBy { it.title.lowercase() }
             library.clear()
-            library.addAll((scanned + imported).distinctBy { it.id }.sortedBy { it.title.lowercase() })
+            library.addAll(merged)
+            StateStore.saveLibrary(context, library)
+
+            if (folders.isEmpty() && imported.isEmpty()) {
+                scanning = false
+                showToast("No audio files found. For cloud apps (Drive, OneDrive, Dropbox), use Add audio files.")
+                return@launch
+            }
+
+            // Phase 2: enrich metadata, covers & chapters in background without blocking the UI
+            for (df in folders) {
+                val placeholderId = LibraryScanner.fnv1aHex("${df.rootUriString}|${df.folderPath}")
+                val enriched = withContext(Dispatchers.IO) {
+                    LibraryScanner.enrichFolder(context, df)
+                }
+                if (enriched.isEmpty()) continue
+                library.removeAll { it.id == placeholderId }
+                for (entry in enriched) {
+                    val existingIdx = library.indexOfFirst { it.id == entry.id }
+                    if (existingIdx >= 0) {
+                        library[existingIdx] = entry
+                    } else {
+                        library.add(entry)
+                    }
+                    if (currentEntry?.id == entry.id) {
+                        currentEntry = entry
+                    }
+                }
+            }
             val validIds = library.map { it.id }.toSet()
             saved = saved.copy(recent = saved.recent.filter { it in validIds })
             StateStore.saveLibrary(context, library)
             StateStore.saveState(context, saved)
             scanning = false
-            if (scanned.isEmpty() && imported.isEmpty()) {
-                showToast("No audio files found. For cloud apps (Drive, OneDrive, Dropbox), use Add audio files.")
-            } else {
-                showToast("Found ${library.size} audiobook${if (library.size == 1) "" else "s"}")
-            }
+            showToast("Found ${library.size} audiobook${if (library.size == 1) "" else "s"}")
         }
     }
 

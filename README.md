@@ -3,7 +3,7 @@
 A modern glassmorphic desktop audiobook player, Whisper read-along transcriber, and vocabulary trainer built in Rust with `rust-glass`.
 
 - **Download for Windows**: [Latest Release (.exe / Installer)](https://github.com/manusankar007/Narrator-3.0/releases/latest)
-- **Download for Android**: [Narrator 0.7.3 (Android APK)](https://github.com/manusankar007/Narrator-3.0/releases/tag/android-v0.7.3)
+- **Download for Android**: [Narrator 0.7.4 (Android APK)](https://github.com/manusankar007/Narrator-3.0/releases/tag/android-v0.7.4)
 - **Website**: [Narrator 3](https://sites.google.com/view/narrator-3/home)
 - **Privacy Policy**: [PRIVACY.md](PRIVACY.md)
 

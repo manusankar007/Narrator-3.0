@@ -95,6 +95,7 @@ fun NarratorAppScreen(
     val onAccent = contrastText(accent)
 
     var activeTab by remember { mutableStateOf(LibraryTab.Albums) }
+    var settingsOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var sortMode by remember { mutableStateOf(SortMode.ByArtist) }
@@ -238,6 +239,13 @@ fun NarratorAppScreen(
                                 )
                             }
                         }
+                        IconButton(onClick = { settingsOpen = !settingsOpen }) {
+                            Icon(
+                                Icons.Default.Settings,
+                                contentDescription = "Settings",
+                                tint = if (settingsOpen) accent else preset.textColor
+                            )
+                        }
                     }
 
                     if (searchOpen) {
@@ -261,13 +269,13 @@ fun NarratorAppScreen(
                         )
                     }
 
-                    // Navigation pills
+                    // Navigation pills (Settings moved to top-right gear button)
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(LibraryTab.entries) { tab ->
-                            val selected = tab == activeTab
+                        items(LibraryTab.entries.filter { it != LibraryTab.Settings }) { tab ->
+                            val selected = !settingsOpen && tab == activeTab
                             Surface(
                                 shape = RoundedCornerShape(20.dp),
                                 color = if (selected) accent else preset.surfaceColor,
@@ -275,7 +283,10 @@ fun NarratorAppScreen(
                                     1.dp,
                                     if (selected) accent else preset.borderColor
                                 ),
-                                modifier = Modifier.clickable { activeTab = tab }
+                                modifier = Modifier.clickable {
+                                    settingsOpen = false
+                                    activeTab = tab
+                                }
                             ) {
                                 Text(
                                     text = tab.label,
@@ -288,7 +299,16 @@ fun NarratorAppScreen(
                         }
                     }
 
-                    if (ctl.library.isEmpty() && activeTab != LibraryTab.Settings && activeTab != LibraryTab.Visualizer) {
+                    if (settingsOpen) {
+                        SettingsTabView(
+                            ctl = ctl,
+                            preset = preset,
+                            accent = accent,
+                            onAccent = onAccent,
+                            onPickFolder = onPickFolder,
+                            onPickFiles = onPickFiles
+                        )
+                    } else if (ctl.library.isEmpty() && activeTab != LibraryTab.Visualizer) {
                         EmptyLibraryView(
                             preset = preset,
                             accent = accent,
@@ -1292,8 +1312,8 @@ private fun SettingsTabView(
                 )
                 Spacer(Modifier.width(12.dp))
                 Column {
-                    Text("Narrator 0.7.3", fontWeight = FontWeight.Bold, color = preset.textColor)
-                    Text("Themes, Library, Cloud Audio Files, Chapters, Bookmarks, Sleep Timer, 10-Band EQ, 6-Mode 3D Visualizer & Tag Editor", style = MaterialTheme.typography.bodySmall, color = preset.secondaryColor)
+                    Text("Narrator 0.7.4", fontWeight = FontWeight.Bold, color = preset.textColor)
+                    Text("Themes, Library, Fast Folder Scan, Cloud Audio Files, Chapters, Bookmarks, Sleep Timer, 10-Band EQ, 6-Mode 3D Visualizer & Tag Editor", style = MaterialTheme.typography.bodySmall, color = preset.secondaryColor)
                 }
             }
         }
