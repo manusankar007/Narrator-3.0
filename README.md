@@ -3,7 +3,9 @@
 A modern glassmorphic desktop audiobook player, Whisper read-along transcriber, and vocabulary trainer built in Rust with `rust-glass`.
 
 - **Download for Windows**: [Latest Release (.exe / Installer)](https://github.com/manusankar007/Narrator-3.0/releases/latest)
+- **Download for Android**: [Narrator 0.7.2 (Android APK)](https://github.com/manusankar007/Narrator-3.0/releases/tag/android-v0.7.2)
 - **Website**: [Narrator 3](https://sites.google.com/view/narrator-3/home)
+- **Privacy Policy**: [PRIVACY.md](PRIVACY.md)
 
 ![Narrator 3.0 Player](assets/preview-slate-night.png)
 
@@ -55,6 +57,28 @@ cargo clean -p whisper-rs-sys
 cargo build --release
 ```
 
+## Android App
+
+A native Android port built with **Kotlin**, **Jetpack Compose**, **Storage Access Framework (SAF)**, and **Media3** (`ExoPlayer` + `MediaSessionService`) is available in [`android/`](android/README-ANDROID.md).
+
+- **Features**:
+  - Adaptive launcher & in-app Narrator logo
+  - **Themes**: *Slate Night*, *AMOLED Obsidian*, *Warm Paper*, and *Crisp Frost*, 5 accent swatches, *Match book cover* dynamic accent, and blurred cover backdrop
+  - **Library Views**: **Albums** (Recently Played strip, cover grid with progress bars, search, sort by artist/title/year), **Artists** (*Album/Song/All artists* + A–Z/Z–A), **Genres**, **Folders**, and **Settings**
+  - **Playback**: Embedded M4B/M4A chapter parsing, background playback with lock-screen/notification controls, auto-resume, speed control (`0.75×`–`2×`), `-10s` / `+30s` skip, timestamped bookmarks, and sleep timer (5–60 min or *End of chapter*)
+  - **10-Band Biquad Equalizer**: Interactive Catmull-Rom curve editor, 8 built-in presets, and custom presets
+  - **6-Mode 3D Audio Visualizer**: Real-time FFT driving *Audio Orb*, *Cyber Terrain*, *Warp Tunnel*, *Spectrum Halo*, *Gyroid Lattice*, and *Frequency Starfield*
+  - **Tag Editor**: Edit album and track/chapter metadata and cover art (best-effort ID3v2.3 file writing for writable `.mp3` files; persisted in Narrator's library otherwise)
+- *(Whisper transcription and Vocabulary Practice are intentionally omitted on Android.)*
+
+### Building on Android
+Open `android/` in Android Studio or build from the command line:
+
+```powershell
+cd android
+.\gradlew.bat assembleDebug
+```
+
 ## License
 
-See [LICENSE](LICENSE) for details.
+See [LICENSE](LICENSE) for details. Privacy information is available in [PRIVACY.md](PRIVACY.md).
