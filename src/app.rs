@@ -9,6 +9,7 @@ use crate::{
     mini::MiniMode,
     readalong::{RaAct, ReadAlong},
     session::{Session, open_in_file_manager, open_url},
+    state::UpdateMode,
     tag_editor::{CoverAction, TagEditorState, read_extended_tags},
     tag_view::{self, TagAct},
     theme::{
@@ -16,12 +17,14 @@ use crate::{
         contrast_text, paint_backdrop,
     },
     transcribe::{self, Model},
-    updater::{self, UpdateEvent, UpdateState},
+    updater::{self, RestartPlan, UpdateEvent, UpdateState},
     viz::Visualizer,
     vocab_view::{self, VocabUi},
     window::WindowCtl,
 };
 use rust_glass::{
+    Quality,
+    context::HostCommand,
     input::Key,
     prelude::*,
     text::{TextStyle, Weight},
@@ -48,6 +51,20 @@ const CARD_TEXT: f32 = 42.0;
 
 const ARTIST_MODES: [&str; 3] = ["Album artists", "Song artists", "All artists"];
 const SORT_LABELS: [&str; 3] = ["By album artist", "By title", "By year"];
+
+/// Quantizes non-scrubbing slider positions so steady playback only steps when the thumb
+/// moves noticeably, avoiding continuous 60+ FPS glass thumb spring repaints.
+fn slider_display_pos(pos: f32, total: f32, width_pt: f32, scrub: Option<f32>) -> f32 {
+    if let Some(v) = scrub {
+        return v;
+    }
+    let step = (total / (width_pt * 0.5).max(1.0)).max(1.0);
+    if total > 0.0 {
+        ((pos / step).floor() * step).min(total)
+    } else {
+        pos
+    }
+}
 
 pub struct Narrator {
     s: Session,
@@ -586,8 +603,8 @@ impl Narrator {
             ui.add_enabled(loaded, |ui| {
                 ui.horizontal(|ui| {
                     ui.caption(&fmt(scrub.unwrap_or(pos)));
-                    let mut v = scrub.unwrap_or(pos);
                     let sw = (ui.available_width() - 80.0).max(60.0);
+                    let mut v = slider_display_pos(pos, total, sw, scrub);
                     let r = ui.add(Slider::new(&mut v, 0.0..=total.max(1.0)).width(sw));
                     ui.ctx.access_label(r.id, "Position");
                     if r.changed {
@@ -757,12 +774,17 @@ impl Narrator {
     // ---- top bar ----
 
     fn top_bar(&mut self, ctx: &mut Context, area: Rect) {
-        let (mut go_nav, mut flip_theme, mut open_queue) = (None, false, false);
+        let (mut go_nav, mut flip_theme, mut open_queue, mut do_restart) =
+            (None, false, false, None::<RestartPlan>);
         let has_entry = self.s.entry.is_some();
         let queue_open = self.queue_open;
         let dark = self.s.saved.theme.is_dark();
         let active_nav = if self.ra.open { None } else { Some(self.nav) };
         let logo = self.logo;
+        let restart_info = match &self.update_state {
+            UpdateState::RestartRequired { tag, plan, .. } => Some((tag.clone(), plan.clone())),
+            _ => None,
+        };
 
         Panel::new("top", area).corner(Corner::Radius(20.0)).padding(9.0).show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -785,7 +807,8 @@ impl Narrator {
                         go_nav = Some(id);
                     }
                 }
-                let right_w = if has_entry && !queue_open { 200.0 } else { 126.0 };
+                let restart_w = if restart_info.is_some() { 132.0 } else { 0.0 };
+                let right_w = (if has_entry && !queue_open { 200.0 } else { 126.0 }) + restart_w;
                 let search_w = (ui.available_width() - right_w).clamp(110.0, 240.0);
                 let spacer = (ui.available_width() - right_w - search_w).max(0.0);
                 if spacer > 0.0 {
@@ -800,6 +823,11 @@ impl Narrator {
                 if search_changed && matches!(self.nav, V_SETTINGS | V_VOCAB | V_VIZ) {
                     go_nav = Some(V_ALBUMS);
                 }
+                if let Some((tag, plan)) = &restart_info {
+                    if ui.prominent_button(&format!("Restart {tag}")).clicked() {
+                        do_restart = Some(plan.clone());
+                    }
+                }
                 if has_entry && !queue_open && ui.button("Queue").clicked() {
                     open_queue = true;
                 }
@@ -811,6 +839,10 @@ impl Narrator {
                 }
             });
         });
+
+        if let Some(plan) = do_restart {
+            self.apply_update_restart(ctx, &plan);
+        }
 
         if let Some(v) = go_nav {
             self.nav = v;
@@ -1441,29 +1473,71 @@ impl Narrator {
                 if r.released { self.s.persist_state(); }
             });
             ui.space(12.0);
-            section(ui, "Check for Updates", |ui| {
+            section(ui, "Updates", |ui| {
                 ui.caption(&format!("Installed version: {}", env!("CARGO_PKG_VERSION")));
+                let mut mode_idx = match self.s.saved.update_mode {
+                    UpdateMode::Manual => 0,
+                    UpdateMode::Auto => 1,
+                };
+                if ui.segmented(&mut mode_idx, &["Manual", "Auto"]).changed {
+                    self.s.saved.update_mode = if mode_idx == 1 { UpdateMode::Auto } else { UpdateMode::Manual };
+                    self.s.persist_state();
+                    if self.s.saved.update_mode == UpdateMode::Auto
+                        && matches!(
+                            self.update_state,
+                            UpdateState::Idle | UpdateState::UpToDate { .. } | UpdateState::Error(_)
+                        )
+                    {
+                        self.update_state = UpdateState::Checking { auto: true };
+                        self.update_rx = Some(updater::check_in_background(
+                            env!("CARGO_PKG_VERSION"),
+                            true,
+                            self.waker.clone(),
+                        ));
+                    }
+                }
+                ui.caption(match self.s.saved.update_mode {
+                    UpdateMode::Manual => {
+                        "Manual: checks when requested; Download & Update updates and restarts automatically."
+                    }
+                    UpdateMode::Auto => {
+                        "Auto: downloads & installs updates automatically in background; waits for your click to restart."
+                    }
+                });
+                ui.space(6.0);
                 let state = self.update_state.clone();
                 match state {
                     UpdateState::Idle => {
                         ui.secondary("Check GitHub Releases for a newer version of Narrator.");
                         if ui.button("Check for Updates").clicked() {
-                            self.update_state = UpdateState::Checking;
-                            self.update_rx = Some(updater::check_in_background(env!("CARGO_PKG_VERSION")));
+                            self.update_state = UpdateState::Checking { auto: false };
+                            self.update_rx = Some(updater::check_in_background(
+                                env!("CARGO_PKG_VERSION"),
+                                false,
+                                self.waker.clone(),
+                            ));
                         }
                     }
-                    UpdateState::Checking => {
+                    UpdateState::Checking { auto } => {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.secondary("Checking GitHub Releases...");
+                            ui.secondary(if auto {
+                                "Checking for automatic updates..."
+                            } else {
+                                "Checking GitHub Releases..."
+                            });
                         });
                     }
                     UpdateState::UpToDate { tag } => {
                         ui.label(&format!("You're up to date (latest release: {tag})."));
                         ui.horizontal(|ui| {
                             if ui.button("Check Again").clicked() {
-                                self.update_state = UpdateState::Checking;
-                                self.update_rx = Some(updater::check_in_background(env!("CARGO_PKG_VERSION")));
+                                self.update_state = UpdateState::Checking { auto: false };
+                                self.update_rx = Some(updater::check_in_background(
+                                    env!("CARGO_PKG_VERSION"),
+                                    false,
+                                    self.waker.clone(),
+                                ));
                             }
                             if ui.link("View Releases").clicked() {
                                 let _ = open_url(updater::RELEASES_URL);
@@ -1474,9 +1548,15 @@ impl Narrator {
                         ui.strong(&format!("Update available: {tag}"));
                         ui.horizontal(|ui| {
                             if let (Some(url), Some(name)) = (download_url, asset_name) {
-                                if ui.prominent_button(&format!("Download & Update ({name})")).clicked() {
-                                    self.update_state = UpdateState::Downloading;
-                                    self.update_rx = Some(updater::download_in_background(url, name));
+                                if ui.prominent_button("Download & Update").clicked() {
+                                    self.update_state = UpdateState::Downloading { tag: tag.clone(), auto: false };
+                                    self.update_rx = Some(updater::download_and_apply_in_background(
+                                        tag,
+                                        url,
+                                        name,
+                                        false,
+                                        self.waker.clone(),
+                                    ));
                                 }
                             }
                             if ui.button("Open Release Page").clicked() {
@@ -1484,18 +1564,42 @@ impl Narrator {
                             }
                         });
                     }
-                    UpdateState::Downloading => {
+                    UpdateState::Downloading { tag, auto } => {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.secondary("Downloading update...");
+                            ui.secondary(&if auto {
+                                format!("Auto-updating to {tag}...")
+                            } else {
+                                format!("Downloading & installing {tag}...")
+                            });
                         });
+                    }
+                    UpdateState::RestartRequired { tag, plan, applied_in_place } => {
+                        ui.strong(&if applied_in_place {
+                            format!("Update {tag} installed — restart required to run the new version.")
+                        } else {
+                            format!("Update {tag} ready — click below to install and restart.")
+                        });
+                        let btn_label = if applied_in_place { "Restart Now" } else { "Install & Restart" };
+                        if ui.prominent_button(btn_label).clicked() {
+                            if let Err(e) = self.start_update_restart(&plan) {
+                                self.s.toast(e);
+                            } else {
+                                self.win = None;
+                                ui.ctx.host_commands.push(HostCommand::Close);
+                            }
+                        }
                     }
                     UpdateState::Error(msg) => {
                         ui.secondary(&msg);
                         ui.horizontal(|ui| {
                             if ui.button("Retry").clicked() {
-                                self.update_state = UpdateState::Checking;
-                                self.update_rx = Some(updater::check_in_background(env!("CARGO_PKG_VERSION")));
+                                self.update_state = UpdateState::Checking { auto: false };
+                                self.update_rx = Some(updater::check_in_background(
+                                    env!("CARGO_PKG_VERSION"),
+                                    false,
+                                    self.waker.clone(),
+                                ));
                             }
                             if ui.link("Open Releases Page").clicked() {
                                 let _ = open_url(updater::RELEASES_URL);
@@ -1605,8 +1709,8 @@ impl Narrator {
                 });
                 ui.horizontal(|ui| {
                     ui.caption(&fmt(scrub.unwrap_or(pos)));
-                    let mut v = scrub.unwrap_or(pos);
                     let w = (ui.available_width() - 360.0).max(80.0);
+                    let mut v = slider_display_pos(pos, total, w, scrub);
                     let r = ui.add(Slider::new(&mut v, 0.0..=total.max(1.0)).width(w));
                     ui.ctx.access_label(r.id, "Position");
                     if r.changed { scrub = Some(v); }
@@ -1658,17 +1762,41 @@ impl Narrator {
             self.s.toast("That file isn't a supported audio file.");
         }
     }
+
+    fn start_update_restart(&mut self, plan: &RestartPlan) -> Result<(), String> {
+        self.s.persist_state();
+        updater::execute_restart(plan)
+    }
+
+    fn apply_update_restart(&mut self, ctx: &mut Context, plan: &RestartPlan) {
+        match self.start_update_restart(plan) {
+            Ok(()) => {
+                self.win = None;
+                ctx.host_commands.push(HostCommand::Close);
+            }
+            Err(e) => self.s.toast(e),
+        }
+    }
 }
 
 impl App for Narrator {
     fn setup(&mut self, ctx: &mut Context) {
+        updater::cleanup_stale_files();
         self.logo = upload_logo(ctx);
         let waker = ctx.waker();
         self.waker = waker.clone();
         self.hk = Some(Hotkeys::new(waker.clone()));
         self.worker = Some(CoverWorker::new(waker.clone()));
         let arg = self.pending_open.take();
-        self.s.start(waker, arg.as_deref());
+        self.s.start(waker.clone(), arg.as_deref());
+        if self.s.saved.update_mode == UpdateMode::Auto {
+            self.update_state = UpdateState::Checking { auto: true };
+            self.update_rx = Some(updater::check_in_background(
+                env!("CARGO_PKG_VERSION"),
+                true,
+                waker,
+            ));
+        }
     }
 
     #[cfg(feature = "window-control")]
@@ -1699,30 +1827,65 @@ impl App for Narrator {
         self.receive_covers(ctx);
         if let Some(rx) = &self.update_rx {
             match rx.try_recv() {
-                Ok(UpdateEvent::Checked(state)) => {
-                    self.update_state = state;
+                Ok(UpdateEvent::Checked { state, auto }) => {
                     self.update_rx = None;
-                }
-                Ok(UpdateEvent::Downloaded(Ok(path))) => {
-                    self.update_rx = None;
-                    self.update_state = UpdateState::Idle;
-                    if let Err(e) = std::process::Command::new(&path).spawn() {
-                        self.s.toast(format!("Downloaded to {}, failed to launch: {e}", path.display()));
+                    if auto {
+                        match state {
+                            UpdateState::Available { tag, download_url: Some(url), asset_name: Some(name), .. } => {
+                                self.update_state = UpdateState::Downloading { tag: tag.clone(), auto: true };
+                                self.update_rx = Some(updater::download_and_apply_in_background(
+                                    tag,
+                                    url,
+                                    name,
+                                    true,
+                                    self.waker.clone(),
+                                ));
+                            }
+                            UpdateState::Error(_) => {
+                                self.update_state = UpdateState::Idle;
+                            }
+                            other => {
+                                self.update_state = other;
+                            }
+                        }
                     } else {
-                        self.s.toast("Launching update installer...");
+                        self.update_state = state;
                     }
                 }
-                Ok(UpdateEvent::Downloaded(Err(e))) => {
-                    self.update_state = UpdateState::Error(e);
+                Ok(UpdateEvent::Ready { tag, auto, result }) => {
                     self.update_rx = None;
+                    match result {
+                        Ok((plan, applied_in_place)) => {
+                            if auto {
+                                self.update_state = UpdateState::RestartRequired {
+                                    tag: tag.clone(),
+                                    plan,
+                                    applied_in_place,
+                                };
+                                self.s.toast(if applied_in_place {
+                                    format!("Narrator {tag} updated. Click Restart when ready.")
+                                } else {
+                                    format!("Narrator {tag} ready. Click Install & Restart when ready.")
+                                });
+                            } else {
+                                self.update_state = UpdateState::RestartRequired {
+                                    tag: tag.clone(),
+                                    plan: plan.clone(),
+                                    applied_in_place,
+                                };
+                                self.apply_update_restart(ctx, &plan);
+                            }
+                        }
+                        Err(e) => {
+                            self.update_state = UpdateState::Error(e);
+                        }
+                    }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.update_state = UpdateState::Error("Update check interrupted.".into());
                     self.update_rx = None;
                 }
-                Err(mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint();
-                }
+                Err(mpsc::TryRecvError::Empty) => {}
             }
         }
         for m in std::mem::take(&mut self.s.toasts) {
@@ -1746,10 +1909,9 @@ impl App for Narrator {
             }
             self.backs.get(&e.id).copied().flatten()
         });
+        let viz_visible = if self.mini.want { self.mini_viz } else { self.nav == V_VIZ };
+        ctx.quality = if viz_visible { Quality::Auto } else { Quality::Reduced };
         paint_backdrop(ctx, back, self.s.saved.theme);
-        if self.s.is_playing() {
-            ctx.request_repaint_after(Duration::from_millis(100));
-        }
 
         self.media_keys();
         let maxed = self.win.as_ref().is_some_and(|w| w.is_maximized());
@@ -1763,15 +1925,24 @@ impl App for Narrator {
         if again {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
-        let viz_visible = if self.mini.want { self.mini_viz } else { self.nav == V_VIZ };
+        let playing = self.s.is_playing();
         if viz_visible {
-            let playing = self.s.is_playing();
             if playing {
                 self.mesh.update(&self.s.engine.tap, true, ctx.dt);
                 ctx.request_repaint_after(Duration::from_millis(16));
             }
         } else {
             self.viz.release(ctx);
+            if playing {
+                if self.ra.open {
+                    ctx.request_repaint_after(Duration::from_millis(120));
+                } else {
+                    let frac = self.s.pos().fract().max(0.0);
+                    let speed = self.s.effective_speed().max(0.5);
+                    let next_sec = ((1.0 - frac) / speed).clamp(0.25, 1.0);
+                    ctx.request_repaint_after(Duration::from_secs_f32(next_sec));
+                }
+            }
         }
         if self.mini.want {
             self.mini_view(ctx);

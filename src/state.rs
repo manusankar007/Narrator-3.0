@@ -7,6 +7,13 @@ use crate::transcribe::Model;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::PathBuf};
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
+pub enum UpdateMode {
+    #[default]
+    Manual,
+    Auto,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Saved {
@@ -24,6 +31,7 @@ pub struct Saved {
     pub eq: EqConfig,
     pub whisper_model: Model,
     pub auto_transcribe: bool,
+    pub update_mode: UpdateMode,
 }
 
 impl Default for Saved {
@@ -43,6 +51,7 @@ impl Default for Saved {
             eq: EqConfig::default(),
             whisper_model: Model::default(),
             auto_transcribe: true,
+            update_mode: UpdateMode::Manual,
         }
     }
 }

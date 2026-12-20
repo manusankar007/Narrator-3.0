@@ -1,6 +1,6 @@
 ﻿#define MyAppName "Narrator"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.5.9"
+  #define MyAppVersion "0.7.4"
 #endif
 #define MyAppPublisher "Narrator"
 #define MyAppExeName "narrator.exe"
