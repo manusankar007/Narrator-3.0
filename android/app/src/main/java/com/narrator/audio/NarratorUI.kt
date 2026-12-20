@@ -1,6 +1,7 @@
 package com.narrator.audio
 
 import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -104,10 +106,20 @@ fun NarratorAppScreen(
     var selectedArtist by remember { mutableStateOf<String?>(null) }
     var selectedGenre by remember { mutableStateOf<String?>(null) }
     var selectedFolderPath by remember { mutableStateOf<String?>(null) }
+    var selectedBookId by remember { mutableStateOf<String?>(null) }
     var playerSheetOpen by remember { mutableStateOf(false) }
     var eqSheetOpen by remember { mutableStateOf(false) }
     var addMenuOpen by remember { mutableStateOf(false) }
     var tagEditorTarget by remember { mutableStateOf<Pair<AudioBookEntry, TagEditScope>?>(null) }
+
+    val selectedBook = selectedBookId?.let { id -> ctl.library.firstOrNull { it.id == id } }
+    BackHandler(enabled = settingsOpen || selectedBook != null) {
+        if (settingsOpen) {
+            settingsOpen = false
+        } else {
+            selectedBookId = null
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(ctl.toastMessage) {
@@ -275,7 +287,7 @@ fun NarratorAppScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(LibraryTab.entries.filter { it != LibraryTab.Settings }) { tab ->
-                            val selected = !settingsOpen && tab == activeTab
+                            val selected = !settingsOpen && selectedBook == null && tab == activeTab
                             Surface(
                                 shape = RoundedCornerShape(20.dp),
                                 color = if (selected) accent else preset.surfaceColor,
@@ -285,6 +297,7 @@ fun NarratorAppScreen(
                                 ),
                                 modifier = Modifier.clickable {
                                     settingsOpen = false
+                                    selectedBookId = null
                                     activeTab = tab
                                 }
                             ) {
@@ -308,6 +321,16 @@ fun NarratorAppScreen(
                             onPickFolder = onPickFolder,
                             onPickFiles = onPickFiles
                         )
+                    } else if (selectedBook != null) {
+                        AlbumDetailView(
+                            book = selectedBook,
+                            ctl = ctl,
+                            preset = preset,
+                            accent = accent,
+                            onAccent = onAccent,
+                            onBack = { selectedBookId = null },
+                            onEditTags = { scope -> tagEditorTarget = selectedBook to scope }
+                        )
                     } else if (ctl.library.isEmpty() && activeTab != LibraryTab.Visualizer) {
                         EmptyLibraryView(
                             preset = preset,
@@ -327,7 +350,8 @@ fun NarratorAppScreen(
                                 preset = preset,
                                 accent = accent,
                                 onAccent = onAccent,
-                                onOpenBook = { ctl.openBook(it, autoplay = true) },
+                                onOpenBook = { selectedBookId = it.id },
+                                onPlayBook = { ctl.openBook(it, autoplay = true) },
                                 onEditTags = { book -> tagEditorTarget = book to TagEditScope.Album(book.id) }
                             )
                             LibraryTab.Artists -> ArtistsTabView(
@@ -342,7 +366,7 @@ fun NarratorAppScreen(
                                 preset = preset,
                                 accent = accent,
                                 onAccent = onAccent,
-                                onOpenBook = { ctl.openBook(it, autoplay = true) }
+                                onOpenBook = { selectedBookId = it.id }
                             )
                             LibraryTab.Genres -> GenresTabView(
                                 ctl = ctl,
@@ -352,7 +376,7 @@ fun NarratorAppScreen(
                                 preset = preset,
                                 accent = accent,
                                 onAccent = onAccent,
-                                onOpenBook = { ctl.openBook(it, autoplay = true) }
+                                onOpenBook = { selectedBookId = it.id }
                             )
                             LibraryTab.Folders -> FoldersTabView(
                                 ctl = ctl,
@@ -363,7 +387,7 @@ fun NarratorAppScreen(
                                 onAccent = onAccent,
                                 onPickFolder = onPickFolder,
                                 onPickFiles = onPickFiles,
-                                onOpenBook = { ctl.openBook(it, autoplay = true) }
+                                onOpenBook = { selectedBookId = it.id }
                             )
                             LibraryTab.Visualizer -> VisualizerTabView(
                                 ctl = ctl,
@@ -504,6 +528,7 @@ private fun AlbumsTabView(
     accent: Color,
     onAccent: Color,
     onOpenBook: (AudioBookEntry) -> Unit,
+    onPlayBook: (AudioBookEntry) -> Unit,
     onEditTags: (AudioBookEntry) -> Unit
 ) {
     val filtered = remember(ctl.library.toList(), query, sortMode) {
@@ -592,6 +617,7 @@ private fun AlbumsTabView(
                     accent = accent,
                     onAccent = onAccent,
                     onClick = { onOpenBook(book) },
+                    onPlay = { onPlayBook(book) },
                     onEditTags = { onEditTags(book) },
                     onRemove = { ctl.removeBook(book.id) }
                 )
@@ -662,6 +688,7 @@ private fun BookGridCard(
     accent: Color,
     onAccent: Color,
     onClick: () -> Unit,
+    onPlay: () -> Unit,
     onEditTags: () -> Unit,
     onRemove: () -> Unit
 ) {
@@ -752,8 +779,13 @@ private fun BookGridCard(
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         DropdownMenuItem(
-                            text = { Text("Play") },
+                            text = { Text("Open tracks") },
                             onClick = { menuOpen = false; onClick() },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Play") },
+                            onClick = { menuOpen = false; onPlay() },
                             leadingIcon = { Icon(Icons.Default.PlayArrow, null) }
                         )
                         DropdownMenuItem(
@@ -1072,6 +1104,272 @@ private fun FoldersTabView(
 }
 
 @Composable
+private fun AlbumDetailView(
+    book: AudioBookEntry,
+    ctl: NarratorController,
+    preset: ThemePreset,
+    accent: Color,
+    onAccent: Color,
+    onBack: () -> Unit,
+    onEditTags: (TagEditScope) -> Unit
+) {
+    val isCurrentBook = ctl.currentEntry?.id == book.id
+    val bookState = if (isCurrentBook) ctl.currentBookState else (ctl.saved.books[book.id] ?: BookState())
+    val prog = bookProgress(book, if (isCurrentBook) ctl.currentBookState else ctl.saved.books[book.id])
+    val totalSecs = book.totalSecs().toLong()
+    val hasProgress = prog > 0f || bookState.index > 0 || bookState.secs > 0L
+
+    Column(Modifier.fillMaxSize()) {
+        // Back bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Back")
+            }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = { onEditTags(TagEditScope.Album(book.id)) }) {
+                Icon(Icons.Default.Edit, "Edit album tags", tint = preset.textColor)
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Album header card
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = preset.surfaceColor,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, preset.borderColor),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CoverArt(
+                                coverPath = book.coverPath,
+                                modifier = Modifier.size(100.dp),
+                                cornerDp = 14,
+                                surfaceColor = preset.surfaceAltColor,
+                                iconTint = preset.secondaryColor
+                            )
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    book.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = preset.textColor,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    book.effectiveAlbumArtist(),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = preset.secondaryColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val metaParts = buildList {
+                                    if (book.genre.isNotBlank()) add(book.genre)
+                                    book.year?.let { add(it.toString()) }
+                                }
+                                if (metaParts.isNotEmpty()) {
+                                    Text(
+                                        metaParts.joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = preset.secondaryColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                val summary = buildString {
+                                    append("${book.tracks.size} track${if (book.tracks.size == 1) "" else "s"}")
+                                    if (totalSecs > 0L) append(" · ${formatClock(totalSecs)}")
+                                }
+                                Text(
+                                    summary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = accent
+                                )
+                            }
+                        }
+
+                        if (prog > 0f) {
+                            Spacer(Modifier.height(10.dp))
+                            LinearProgressIndicator(
+                                progress = { prog },
+                                color = accent,
+                                trackColor = preset.borderColor,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                            )
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    if (isCurrentBook) {
+                                        ctl.togglePlayPause()
+                                    } else {
+                                        ctl.openBook(book, autoplay = true)
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = accent,
+                                    contentColor = onAccent
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    if (isCurrentBook && ctl.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    when {
+                                        isCurrentBook && ctl.isPlaying -> "Pause"
+                                        hasProgress -> "Resume"
+                                        else -> "Play"
+                                    },
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            if (hasProgress) {
+                                OutlinedButton(
+                                    onClick = { ctl.openBookAtTrack(book, 0, 0L, autoplay = true) },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Default.Replay, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Start")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "TRACKS (${book.tracks.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = preset.secondaryColor,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+
+            itemsIndexed(book.tracks) { idx, track ->
+                val isCurrentTrack = isCurrentBook && idx == ctl.currentBookState.index
+                val isTrackPlaying = isCurrentTrack && ctl.isPlaying
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isCurrentTrack) accent.copy(alpha = 0.16f) else preset.surfaceColor,
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        if (isCurrentTrack) accent.copy(alpha = 0.65f) else preset.borderColor
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            ctl.openBookAtTrack(book, idx, 0L, autoplay = true)
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier.width(30.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (isTrackPlaying) {
+                                Icon(
+                                    Icons.Default.GraphicEq,
+                                    contentDescription = "Playing",
+                                    tint = accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else {
+                                Text(
+                                    "${track.trackNum ?: (idx + 1)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isCurrentTrack) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isCurrentTrack) accent else preset.secondaryColor
+                                )
+                            }
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                track.title,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isCurrentTrack) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isCurrentTrack) accent else preset.textColor
+                            )
+                            val showArtist = track.artist.isNotBlank() && track.artist != book.effectiveAlbumArtist()
+                            if (showArtist) {
+                                Text(
+                                    track.artist,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = preset.secondaryColor
+                                )
+                            }
+                        }
+                        if (track.durSecs > 0f) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                formatClock(track.durSecs.toLong()),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = preset.secondaryColor
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                val isChap = book.tracks.count { it.uriString == track.uriString } > 1
+                                onEditTags(TagEditScope.Track(book.id, idx, isChap))
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Edit,
+                                contentDescription = "Edit track tags",
+                                tint = preset.secondaryColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(12.dp)) }
+        }
+    }
+}
+
+@Composable
 private fun BookListRows(
     books: List<AudioBookEntry>,
     ctl: NarratorController,
@@ -1312,7 +1610,7 @@ private fun SettingsTabView(
                 )
                 Spacer(Modifier.width(12.dp))
                 Column {
-                    Text("Narrator 0.7.4", fontWeight = FontWeight.Bold, color = preset.textColor)
+                    Text("Narrator 0.7.5", fontWeight = FontWeight.Bold, color = preset.textColor)
                     Text("Themes, Library, Fast Folder Scan, Cloud Audio Files, Chapters, Bookmarks, Sleep Timer, 10-Band EQ, 6-Mode 3D Visualizer & Tag Editor", style = MaterialTheme.typography.bodySmall, color = preset.secondaryColor)
                 }
             }

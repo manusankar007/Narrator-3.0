@@ -570,6 +570,26 @@ class NarratorController(
         loadMediaItemsIntoPlayer(entry, startIdx, startSecs * 1000L, autoplay)
     }
 
+    fun openBookAtTrack(entry: AudioBookEntry, trackIndex: Int, seekSecs: Long = 0L, autoplay: Boolean = true) {
+        if (entry.tracks.isEmpty()) return
+        val safeIdx = trackIndex.coerceIn(0, entry.tracks.lastIndex)
+        val safeSecs = seekSecs.coerceAtLeast(0L)
+        if (currentEntry?.id == entry.id && (controller?.mediaItemCount ?: 0) == entry.tracks.size) {
+            playTrack(safeIdx, safeSecs, autoplay)
+            return
+        }
+        persistCurrentProgress()
+        val existing = saved.books[entry.id] ?: BookState()
+        currentEntry = entry
+        currentBookState = existing.copy(index = safeIdx, secs = safeSecs)
+
+        val newRecent = (listOf(entry.id) + saved.recent.filter { it != entry.id }).take(12)
+        saved = saved.copy(lastBookId = entry.id, recent = newRecent)
+        StateStore.saveState(context, saved)
+
+        loadMediaItemsIntoPlayer(entry, safeIdx, safeSecs * 1000L, autoplay)
+    }
+
     fun playTrack(trackIndex: Int, seekSecs: Long = 0L, autoplay: Boolean = true) {
         val entry = currentEntry ?: return
         if (trackIndex !in entry.tracks.indices) return
