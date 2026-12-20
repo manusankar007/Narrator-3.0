@@ -5,6 +5,7 @@ use crate::{
     hotkeys::{Hotkeys, MediaKey},
     kit::{BAR_H, MARGIN, ellipsize, upload_logo},
     library::{CoverWorker, EXTS, fmt, progress, remaining_secs},
+    mesh_grid::MeshGrid,
     mini::MiniMode,
     readalong::{RaAct, ReadAlong},
     session::{Session, open_in_file_manager, open_url},
@@ -16,7 +17,7 @@ use crate::{
     },
     transcribe::{self, Model},
     updater::{self, UpdateEvent, UpdateState},
-    viz::{SHORT, Visualizer},
+    viz::Visualizer,
     vocab_view::{self, VocabUi},
     window::WindowCtl,
 };
@@ -72,6 +73,7 @@ pub struct Narrator {
     waker: Option<rust_glass::Waker>,
     hk: Option<Hotkeys>,
     viz: Visualizer,
+    mesh: MeshGrid,
     mini_viz: bool,
     mini: MiniMode,
     win: Option<WindowCtl>,
@@ -208,6 +210,7 @@ impl Narrator {
             waker: None,
             hk: None,
             viz: Visualizer::new(),
+            mesh: MeshGrid::new(),
             mini_viz: false,
             mini: MiniMode::default(),
             win: None,
@@ -544,29 +547,33 @@ impl Narrator {
         };
         let (mut toggle, mut prev, mut next, mut expand, mut skip) = (false, false, false, false, 0.0f32);
         let (mut seek_to, mut scrub) = (None, self.scrub);
-        let (mini_viz, accent) = (self.mini_viz, self.accent());
+        let (mini_viz, _accent) = (self.mini_viz, self.accent());
         let (mut toggle_viz, mut step_viz) = (false, 0i32);
-        let viz = &mut self.viz;
-        let sub = if mini_viz { viz.mode_name().to_string() } else { sub };
+        let mesh = &self.mesh;
+        let sub = if mini_viz { format!("#{} {}", mesh.current().id, mesh.current().name) } else { sub };
         let area = rect(10.0, 10.0, ctx.screen.width() - 20.0, ctx.screen.height() - 20.0);
         Panel::new("mini", area).corner(Corner::Radius(24.0)).padding(12.0).show(ctx, |ui| {
             let w = ui.available_width();
             let side = (ui.available_height() - 205.0).clamp(60.0, w.min(300.0));
             let r = ui.allocate_response(vec2(w, side), Sense::Click);
             let art = rect(r.rect.center().x - side / 2.0, r.rect.min.y, side, side);
-            let live = if mini_viz { viz.frame(ui.ctx, side, side, accent) } else { None };
+            if mini_viz {
+                mesh.draw(ui, art, playing);
+            }
             if mini_viz && r.clicked {
                 step_viz = 1;
             } else if mini_viz && r.secondary_clicked {
                 step_viz = -1;
             }
             let (sc, fill) = (ui.surface.secondary_color(), ui.surface.fill_color());
-            let mut p = ui.painter();
-            match if mini_viz { live } else { cover } {
-                Some(img) => p.image(art, Corner::Radius(14.0), img, rect(0.0, 0.0, 1.0, 1.0), Color::WHITE),
-                None => {
-                    p.fill(art, Corner::Radius(14.0), fill);
-                    p.icon(art.center(), (side * 0.3).min(48.0), Icon::Music, sc);
+            if !mini_viz {
+                let mut p = ui.painter();
+                match cover {
+                    Some(img) => p.image(art, Corner::Radius(14.0), img, rect(0.0, 0.0, 1.0, 1.0), Color::WHITE),
+                    None => {
+                        p.fill(art, Corner::Radius(14.0), fill);
+                        p.icon(art.center(), (side * 0.3).min(48.0), Icon::Music, sc);
+                    }
                 }
             }
             let t1 = ellipsize(ui, &title, &TextStyle::new(15.5).weight(Weight::Semibold), w);
@@ -610,7 +617,7 @@ impl Narrator {
             });
         });
         if toggle_viz { self.mini_viz = !self.mini_viz; }
-        if step_viz != 0 { self.viz.step_mode(step_viz); }
+        if step_viz != 0 { self.mesh.step(step_viz); }
         self.scrub = scrub;
         if toggle { self.s.toggle() }
         if prev { self.s.prev_track() }
@@ -1334,28 +1341,28 @@ impl Narrator {
     }
 
     fn visualizer(&mut self, ui: &mut Ui) {
-        ui.heading("Visualizer");
-        let mut m = self.viz.mode;
-        if ui.segmented(&mut m, &SHORT).changed {
-            self.viz.mode = m;
+        ui.heading("3D Mesh Grid Visualizer");
+        let labels: [&str; 16] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"];
+        let mut m = self.mesh.variant;
+        if ui.segmented(&mut m, &labels).changed {
+            self.mesh.variant = m;
         }
-        ui.caption(&format!(
-            "{}  -  click for next, right-click for previous  -  {:.0}p, {:.0} ms/frame",
-            self.viz.mode_name(),
-            self.viz.render_height(),
-            self.viz.render_ms()
-        ));
+        let playing = self.s.is_playing();
+        let cur = self.mesh.current();
+        let status = if playing {
+            "Live (click for next, right-click for previous)"
+        } else {
+            "Paused — static preview (press Play to animate)"
+        };
+        ui.caption(&format!("Variant #{} · {}  —  {}", cur.id, cur.name, status));
         let w = ui.available_width();
-        let h = ui.available_height().max(120.0);
+        let h = ui.available_height().max(160.0);
         let r = ui.allocate_response(vec2(w, h), Sense::Click);
-        let accent = self.accent();
-        if let Some(img) = self.viz.frame(ui.ctx, w, h, accent) {
-            ui.painter().image(r.rect, Corner::Radius(16.0), img, rect(0.0, 0.0, 1.0, 1.0), Color::WHITE);
-        }
+        self.mesh.draw(ui, r.rect, playing);
         if r.clicked {
-            self.viz.step_mode(1);
+            self.mesh.step(1);
         } else if r.secondary_clicked {
-            self.viz.step_mode(-1);
+            self.mesh.step(-1);
         }
     }
 
@@ -1759,9 +1766,10 @@ impl App for Narrator {
         let viz_visible = if self.mini.want { self.mini_viz } else { self.nav == V_VIZ };
         if viz_visible {
             let playing = self.s.is_playing();
-            self.viz.update(&self.s.engine.tap, playing, ctx.dt);
-            let interval = if playing { 33 } else { 100 };
-            ctx.request_repaint_after(Duration::from_millis(interval));
+            if playing {
+                self.mesh.update(&self.s.engine.tap, true, ctx.dt);
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
         } else {
             self.viz.release(ctx);
         }

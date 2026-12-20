@@ -9,6 +9,7 @@
 #[path = "../src/hotkeys.rs"] mod hotkeys;
 #[path = "../src/kit.rs"] mod kit;
 #[path = "../src/library.rs"] mod library;
+#[path = "../src/mesh_grid.rs"] mod mesh_grid;
 #[path = "../src/mini.rs"] mod mini;
 #[path = "../src/readalong.rs"] mod readalong;
 #[path = "../src/session.rs"] mod session;

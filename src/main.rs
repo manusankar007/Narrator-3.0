@@ -6,6 +6,7 @@ mod app;
 mod hotkeys;
 mod kit;
 mod library;
+mod mesh_grid;
 mod mini;
 mod session;
 mod shader;

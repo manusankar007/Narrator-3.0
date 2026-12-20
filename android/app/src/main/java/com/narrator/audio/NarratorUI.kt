@@ -1610,8 +1610,8 @@ private fun SettingsTabView(
                 )
                 Spacer(Modifier.width(12.dp))
                 Column {
-                    Text("Narrator 0.7.6", fontWeight = FontWeight.Bold, color = preset.textColor)
-                    Text("Themes, Library, Fast Folder Scan, Cloud Audio Files, Chapters, Bookmarks, Sleep Timer, 10-Band EQ, 6-Mode 3D Visualizer & Tag Editor", style = MaterialTheme.typography.bodySmall, color = preset.secondaryColor)
+                    Text("Narrator 0.7.7", fontWeight = FontWeight.Bold, color = preset.textColor)
+                    Text("Themes, Library, Fast Folder Scan, Cloud Audio Files, Chapters, Bookmarks, Sleep Timer, 10-Band EQ, 16-Variant 3D Mesh Visualizer & Tag Editor", style = MaterialTheme.typography.bodySmall, color = preset.secondaryColor)
                 }
             }
         }
