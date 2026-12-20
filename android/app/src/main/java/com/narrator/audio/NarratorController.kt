@@ -52,6 +52,8 @@ class NarratorController(
         private set
     var scanning by mutableStateOf(false)
         private set
+    var scanProgress by mutableStateOf<String?>(null)
+        private set
     var toastMessage by mutableStateOf<String?>(null)
 
     // Sleep timer state
@@ -500,10 +502,12 @@ class NarratorController(
             library.addAll(imported)
             StateStore.saveLibrary(context, library)
             scanning = false
+            scanProgress = null
             return
         }
         val previousById = library.associateBy { it.id }
         scanning = true
+        scanProgress = "Scanning folders..."
         showToast("Scanning folders...")
         val roots = saved.roots
         scanJob = scope.launch {
@@ -522,16 +526,21 @@ class NarratorController(
 
             if (folders.isEmpty() && imported.isEmpty()) {
                 scanning = false
+                scanProgress = null
                 showToast("No audio files found. For cloud apps (Drive, OneDrive, Dropbox), use Add audio files.")
                 return@launch
             }
 
-            // Phase 2: enrich metadata, covers & chapters in background without blocking the UI
+            // Phase 2: enrich metadata, covers & chapters in background and persist incrementally
+            val total = folders.size
+            var done = 0
             for (df in folders) {
+                scanProgress = "Reading tags ${done + 1}/$total..."
                 val placeholderId = LibraryScanner.fnv1aHex("${df.rootUriString}|${df.folderPath}")
                 val enriched = withContext(Dispatchers.IO) {
                     LibraryScanner.enrichFolder(context, df)
                 }
+                done++
                 if (enriched.isEmpty()) continue
                 library.removeAll { it.id == placeholderId }
                 for (entry in enriched) {
@@ -545,12 +554,17 @@ class NarratorController(
                         currentEntry = entry
                     }
                 }
+                // Persist incrementally so enriched tags aren't lost if the app closes mid-scan
+                if (done % 3 == 0 || done == total) {
+                    StateStore.saveLibrary(context, library)
+                }
             }
             val validIds = library.map { it.id }.toSet()
             saved = saved.copy(recent = saved.recent.filter { it in validIds })
             StateStore.saveLibrary(context, library)
             StateStore.saveState(context, saved)
             scanning = false
+            scanProgress = null
             showToast("Found ${library.size} audiobook${if (library.size == 1) "" else "s"}")
         }
     }

@@ -294,29 +294,79 @@ object LibraryScanner {
         var art: ByteArray? = null
 
         val mmr = MediaMetadataRetriever()
+        var mmrOk = false
         try {
-            mmr.setDataSource(context, uri)
-            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()?.takeIf { it.isNotEmpty() }?.let { title = it }
-            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim()?.let { artist = it }
-            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)?.trim()?.let { albumArtist = it }
-            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim()?.let { album = it }
-            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)?.trim()?.let { genre = it }
-            val dateStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)
-                ?: mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)
-            year = dateStr?.trim()?.take(4)?.toIntOrNull()
-            trackNum = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
-                ?.substringBefore('/')?.trim()?.toIntOrNull()
-            discNum = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)
-                ?.substringBefore('/')?.trim()?.toIntOrNull()
-            composer = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COMPOSER)?.trim() ?: ""
-            durSecs = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000f
-            art = mmr.embeddedPicture
+            // Prefer ParcelFileDescriptor — works much more reliably across SAF / SD card / OEM ROMs
+            // than setDataSource(context, uri), which silently fails on many tree document URIs.
+            val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+            if (pfd != null) {
+                pfd.use {
+                    if (it.statSize > 0L) {
+                        mmr.setDataSource(it.fileDescriptor, 0L, it.statSize)
+                    } else {
+                        mmr.setDataSource(it.fileDescriptor)
+                    }
+                    mmrOk = true
+                }
+            }
+        } catch (_: Throwable) {
+            mmrOk = false
+        }
+        if (!mmrOk) {
+            try {
+                mmr.setDataSource(context, uri)
+                mmrOk = true
+            } catch (_: Throwable) {
+            }
+        }
+        try {
+            if (mmrOk) {
+                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()?.takeIf { it.isNotEmpty() }?.let { title = it }
+                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim()?.takeIf { it.isNotEmpty() }?.let { artist = it }
+                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)?.trim()?.takeIf { it.isNotEmpty() }?.let { albumArtist = it }
+                // Audiobook files (.m4b/.m4a) often store the author/narrator under AUTHOR
+                if (artist.isBlank()) {
+                    mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_AUTHOR)?.trim()?.takeIf { it.isNotEmpty() }?.let { artist = it }
+                }
+                if (albumArtist.isBlank()) {
+                    mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_AUTHOR)?.trim()?.takeIf { it.isNotEmpty() }?.let { albumArtist = it }
+                }
+                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim()?.takeIf { it.isNotEmpty() }?.let { album = it }
+                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)?.trim()?.takeIf { it.isNotEmpty() }?.let { genre = it }
+                val dateStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)
+                    ?: mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)
+                year = dateStr?.trim()?.take(4)?.toIntOrNull()
+                trackNum = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
+                    ?.substringBefore('/')?.trim()?.toIntOrNull()
+                discNum = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)
+                    ?.substringBefore('/')?.trim()?.toIntOrNull()
+                composer = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COMPOSER)?.trim() ?: ""
+                durSecs = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000f
+                art = mmr.embeddedPicture
+            }
         } catch (_: Throwable) {
         } finally {
             runCatching { mmr.release() }
         }
 
         val ext = fileName.substringAfterLast('.', "").lowercase()
+        // Fallback pure-Kotlin ID3v2.2/v2.3/v2.4 header parser for MP3 (or when MMR missed tags/art)
+        if (ext == "mp3" || artist.isBlank() || albumArtist.isBlank() || album.isBlank() || art == null) {
+            val id3 = Id3TagReader.read(context, uri)
+            if (id3 != null) {
+                if (title == stem && !id3.title.isNullOrBlank()) title = id3.title
+                if (artist.isBlank() && !id3.artist.isNullOrBlank()) artist = id3.artist
+                if (albumArtist.isBlank() && !id3.albumArtist.isNullOrBlank()) albumArtist = id3.albumArtist
+                if (album.isBlank() && !id3.album.isNullOrBlank()) album = id3.album
+                if (genre.isBlank() && !id3.genre.isNullOrBlank()) genre = id3.genre
+                if (year == null && id3.year != null) year = id3.year
+                if (trackNum == null && id3.trackNum != null) trackNum = id3.trackNum
+                if (discNum == null && id3.discNum != null) discNum = id3.discNum
+                if (composer.isBlank() && !id3.composer.isNullOrBlank()) composer = id3.composer
+                if (art == null && id3.coverBytes != null) art = id3.coverBytes
+            }
+        }
+
         val chapters = if (ext == "m4b" || ext == "m4a" || ext == "mp4") {
             ChaptersParser.readChapters(context, uri, durSecs)
         } else emptyList()
