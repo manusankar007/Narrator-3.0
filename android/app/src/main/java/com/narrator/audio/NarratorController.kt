@@ -414,7 +414,65 @@ class NarratorController(
         rescanLibrary()
     }
 
+    fun addAudioFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        scanning = true
+        showToast("Importing ${uris.size} audio file${if (uris.size == 1) "" else "s"}...")
+        scope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                uris.mapNotNull { uri ->
+                    val displayName = runCatching {
+                        context.contentResolver.query(
+                            uri,
+                            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                            null, null, null
+                        )?.use { c ->
+                            if (c.moveToFirst()) c.getString(0) else null
+                        }
+                    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Audio"
+
+                    val persisted = runCatching {
+                        context.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }.isSuccess
+
+                    val finalUri = if (persisted) {
+                        uri
+                    } else {
+                        LibraryScanner.copyUriToInternal(context, uri, displayName)
+                    }
+                    finalUri?.let { it to displayName }
+                }
+            }
+            val addedEntries = withContext(Dispatchers.IO) {
+                LibraryScanner.scanSingleFiles(context, resolved)
+            }
+            val existingIds = library.map { it.id }.toSet()
+            val fresh = addedEntries.filter { it.id !in existingIds }
+            library.addAll(fresh)
+            StateStore.saveLibrary(context, library)
+            scanning = false
+            val msg = when {
+                fresh.isNotEmpty() -> "Added ${fresh.size} item${if (fresh.size == 1) "" else "s"} from files/cloud."
+                addedEntries.isNotEmpty() -> "Selected files are already in your library."
+                else -> "Couldn't read the selected files from that provider."
+            }
+            showToast(msg)
+        }
+    }
+
     fun removeBook(bookId: String) {
+        val removed = library.firstOrNull { it.id == bookId }
+        if (removed?.rootUriString == LibraryScanner.IMPORTED_ROOT) {
+            removed.tracks.forEach { t ->
+                val u = Uri.parse(t.uriString)
+                if (u.scheme == "file") {
+                    u.path?.let { File(it).takeIf { f -> f.absolutePath.startsWith(context.filesDir.absolutePath) }?.delete() }
+                }
+            }
+        }
         library.removeAll { it.id == bookId }
         val newRecent = saved.recent.filter { it != bookId }
         val newBooks = saved.books.toMutableMap().apply { remove(bookId) }
@@ -435,8 +493,10 @@ class NarratorController(
 
     fun rescanLibrary() {
         if (scanning) return
+        val imported = library.filter { it.rootUriString == LibraryScanner.IMPORTED_ROOT }
         if (saved.roots.isEmpty()) {
             library.clear()
+            library.addAll(imported)
             StateStore.saveLibrary(context, library)
             return
         }
@@ -448,13 +508,17 @@ class NarratorController(
                 LibraryScanner.scanRoots(context, roots)
             }
             library.clear()
-            library.addAll(scanned)
-            val validIds = scanned.map { it.id }.toSet()
+            library.addAll((scanned + imported).distinctBy { it.id }.sortedBy { it.title.lowercase() })
+            val validIds = library.map { it.id }.toSet()
             saved = saved.copy(recent = saved.recent.filter { it in validIds })
             StateStore.saveLibrary(context, library)
             StateStore.saveState(context, saved)
             scanning = false
-            showToast("Found ${scanned.size} audiobook${if (scanned.size == 1) "" else "s"}")
+            if (scanned.isEmpty() && imported.isEmpty()) {
+                showToast("No audio files found. For cloud apps (Drive, OneDrive, Dropbox), use Add audio files.")
+            } else {
+                showToast("Found ${library.size} audiobook${if (library.size == 1) "" else "s"}")
+            }
         }
     }
 

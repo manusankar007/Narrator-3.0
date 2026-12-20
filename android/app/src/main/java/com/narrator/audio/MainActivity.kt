@@ -38,10 +38,18 @@ class MainActivity : ComponentActivity() {
             ) { uri ->
                 uri?.let { controller.addRootFolder(it) }
             }
+            val filePicker = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenMultipleDocuments()
+            ) { uris ->
+                if (uris.isNotEmpty()) controller.addAudioFiles(uris)
+            }
 
             NarratorAppScreen(
                 ctl = controller,
-                onPickFolder = { folderPicker.launch(null) }
+                onPickFolder = { folderPicker.launch(null) },
+                onPickFiles = {
+                    filePicker.launch(arrayOf("audio/*", "application/ogg", "application/mp4"))
+                }
             )
         }
     }

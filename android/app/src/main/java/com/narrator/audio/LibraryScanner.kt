@@ -3,12 +3,107 @@ package com.narrator.audio
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 
 object LibraryScanner {
+    const val IMPORTED_ROOT = "__imported__"
     private val AUDIO_EXTS = setOf("mp3", "m4a", "m4b", "aac", "flac", "ogg", "wav")
     private val COVER_NAMES = setOf("cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.jpeg", "folder.png", "front.jpg", "front.png")
+
+    private fun isAudioFile(name: String, mimeType: String?): Boolean {
+        val ext = name.lowercase().substringAfterLast('.', "")
+        if (ext in AUDIO_EXTS) return true
+        val mime = mimeType?.lowercase() ?: return false
+        return mime.startsWith("audio/") || mime == "application/ogg"
+    }
+
+    private fun queryDisplayInfo(context: Context, uri: Uri): Pair<String, String?> {
+        var displayName: String? = null
+        var mimeType: String? = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, "mime_type"),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                        displayName = cursor.getString(nameIdx)
+                    }
+                    val mimeIdx = cursor.getColumnIndex("mime_type")
+                    if (mimeIdx >= 0 && !cursor.isNull(mimeIdx)) {
+                        mimeType = cursor.getString(mimeIdx)
+                    }
+                }
+            }
+        }
+        val fallbackName = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: "Audio"
+        return (displayName?.takeIf { it.isNotBlank() } ?: fallbackName) to mimeType
+    }
+
+    fun copyUriToInternal(context: Context, uri: Uri, displayName: String): Uri? = runCatching {
+        val dir = File(context.filesDir, "imports").apply { mkdirs() }
+        val ext = displayName.substringAfterLast('.', "").lowercase().takeIf { it in AUDIO_EXTS } ?: "mp3"
+        val file = File(dir, "${fnv1aHex(uri.toString())}.$ext")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(file).use { out -> input.copyTo(out) }
+        } ?: return null
+        if (file.length() <= 0L) {
+            file.delete()
+            return null
+        }
+        Uri.fromFile(file)
+    }.getOrNull()
+
+    fun scanSingleFiles(context: Context, uris: List<Pair<Uri, String>>): List<AudioBookEntry> {
+        val entries = mutableListOf<AudioBookEntry>()
+        for ((uri, origName) in uris) {
+            val sf = inspectUri(context, uri, origName, "Cloud & Imported")
+            if (sf.chapters.size > 1) {
+                entries.add(buildChapteredBook(context, IMPORTED_ROOT, sf, null))
+            } else {
+                val id = fnv1aHex(uri.toString())
+                val cover = resolveCover(context, id, sf.embeddedArt, null)
+                val track = AudioTrack(
+                    uriString = sf.uri.toString(),
+                    title = sf.title,
+                    artist = sf.artist,
+                    genre = sf.genre,
+                    durSecs = sf.durSecs,
+                    startSecs = 0f,
+                    folderPath = "Cloud & Imported",
+                    fileName = sf.fileName,
+                    trackNum = sf.trackNum,
+                    discNum = sf.discNum,
+                    composer = sf.composer
+                )
+                entries.add(
+                    AudioBookEntry(
+                        id = id,
+                        title = sf.album.ifBlank { sf.title },
+                        author = sf.artist,
+                        albumArtist = sf.albumArtist.ifBlank { sf.artist },
+                        genre = sf.genre,
+                        year = sf.year,
+                        rootUriString = IMPORTED_ROOT,
+                        folderPath = "Cloud & Imported",
+                        tracks = listOf(track),
+                        coverPath = cover?.coverPath,
+                        backdropPath = cover?.backdropPath,
+                        dominantRgb = cover?.dominantRgb
+                    )
+                )
+            }
+        }
+        return entries
+    }
 
     private data class ScannedFile(
         val uri: Uri,
@@ -45,16 +140,18 @@ object LibraryScanner {
             val coverByFolder = linkedMapOf<String, Uri>()
 
             fun visit(dir: DocumentFile, relPath: String) {
-                val children = dir.listFiles().sortedBy { it.name?.lowercase() ?: "" }
+                val children = runCatching { dir.listFiles() }.getOrDefault(emptyArray())
+                    .sortedBy { it.name?.lowercase() ?: "" }
                 for (child in children) {
                     val name = child.name ?: continue
-                    if (child.isDirectory) {
+                    val isDir = runCatching { child.isDirectory }.getOrDefault(false)
+                    if (isDir) {
                         val nextPath = if (relPath.isEmpty()) name else "$relPath/$name"
                         visit(child, nextPath)
-                    } else if (child.isFile) {
+                    } else if (runCatching { child.isFile }.getOrDefault(false)) {
                         val lower = name.lowercase()
-                        val ext = lower.substringAfterLast('.', "")
-                        if (ext in AUDIO_EXTS) {
+                        val mime = runCatching { child.type }.getOrNull()
+                        if (isAudioFile(name, mime)) {
                             filesByFolder.getOrPut(relPath) { mutableListOf() }.add(child)
                         } else if (lower in COVER_NAMES && relPath !in coverByFolder) {
                             coverByFolder[relPath] = child.uri
@@ -85,6 +182,11 @@ object LibraryScanner {
 
     private fun inspectFile(context: Context, doc: DocumentFile, folderPath: String): ScannedFile {
         val fileName = doc.name ?: "Audio"
+        return inspectUri(context, doc.uri, fileName, folderPath)
+    }
+
+    private fun inspectUri(context: Context, uri: Uri, rawFileName: String, folderPath: String): ScannedFile {
+        val fileName = rawFileName.ifBlank { queryDisplayInfo(context, uri).first }
         val stem = fileName.substringBeforeLast('.')
         var title = stem
         var artist = ""
@@ -100,7 +202,7 @@ object LibraryScanner {
 
         val mmr = MediaMetadataRetriever()
         try {
-            mmr.setDataSource(context, doc.uri)
+            mmr.setDataSource(context, uri)
             mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()?.takeIf { it.isNotEmpty() }?.let { title = it }
             mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim()?.let { artist = it }
             mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)?.trim()?.let { albumArtist = it }
@@ -123,11 +225,11 @@ object LibraryScanner {
 
         val ext = fileName.substringAfterLast('.', "").lowercase()
         val chapters = if (ext == "m4b" || ext == "m4a" || ext == "mp4") {
-            ChaptersParser.readChapters(context, doc.uri, durSecs)
+            ChaptersParser.readChapters(context, uri, durSecs)
         } else emptyList()
 
         return ScannedFile(
-            uri = doc.uri,
+            uri = uri,
             fileName = fileName,
             title = title,
             artist = artist,

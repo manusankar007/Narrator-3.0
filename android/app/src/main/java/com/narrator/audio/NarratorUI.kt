@@ -87,7 +87,8 @@ fun CoverArt(
 @Composable
 fun NarratorAppScreen(
     ctl: NarratorController,
-    onPickFolder: () -> Unit
+    onPickFolder: () -> Unit,
+    onPickFiles: () -> Unit
 ) {
     val preset = ctl.saved.theme
     val accent = rgbToColor(ctl.activeAccentRgb())
@@ -104,6 +105,7 @@ fun NarratorAppScreen(
     var selectedFolderPath by remember { mutableStateOf<String?>(null) }
     var playerSheetOpen by remember { mutableStateOf(false) }
     var eqSheetOpen by remember { mutableStateOf(false) }
+    var addMenuOpen by remember { mutableStateOf(false) }
     var tagEditorTarget by remember { mutableStateOf<Pair<AudioBookEntry, TagEditScope>?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -215,12 +217,26 @@ fun NarratorAppScreen(
                                 tint = preset.textColor
                             )
                         }
-                        IconButton(onClick = onPickFolder) {
-                            Icon(
-                                Icons.Default.CreateNewFolder,
-                                contentDescription = "Add folder",
-                                tint = preset.textColor
-                            )
+                        Box {
+                            IconButton(onClick = { addMenuOpen = true }) {
+                                Icon(
+                                    Icons.Default.CreateNewFolder,
+                                    contentDescription = "Add folder or files",
+                                    tint = preset.textColor
+                                )
+                            }
+                            DropdownMenu(expanded = addMenuOpen, onDismissRequest = { addMenuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Add folder (local storage)") },
+                                    onClick = { addMenuOpen = false; onPickFolder() },
+                                    leadingIcon = { Icon(Icons.Default.CreateNewFolder, null) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Add audio files (Cloud / Drive)") },
+                                    onClick = { addMenuOpen = false; onPickFiles() },
+                                    leadingIcon = { Icon(Icons.Default.CloudQueue, null) }
+                                )
+                            }
                         }
                     }
 
@@ -278,7 +294,8 @@ fun NarratorAppScreen(
                             accent = accent,
                             onAccent = onAccent,
                             scanning = ctl.scanning,
-                            onPickFolder = onPickFolder
+                            onPickFolder = onPickFolder,
+                            onPickFiles = onPickFiles
                         )
                     } else {
                         when (activeTab) {
@@ -325,6 +342,7 @@ fun NarratorAppScreen(
                                 accent = accent,
                                 onAccent = onAccent,
                                 onPickFolder = onPickFolder,
+                                onPickFiles = onPickFiles,
                                 onOpenBook = { ctl.openBook(it, autoplay = true) }
                             )
                             LibraryTab.Visualizer -> VisualizerTabView(
@@ -338,7 +356,8 @@ fun NarratorAppScreen(
                                 preset = preset,
                                 accent = accent,
                                 onAccent = onAccent,
-                                onPickFolder = onPickFolder
+                                onPickFolder = onPickFolder,
+                                onPickFiles = onPickFiles
                             )
                         }
                     }
@@ -390,7 +409,8 @@ private fun EmptyLibraryView(
     accent: Color,
     onAccent: Color,
     scanning: Boolean,
-    onPickFolder: () -> Unit
+    onPickFolder: () -> Unit,
+    onPickFiles: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -415,7 +435,7 @@ private fun EmptyLibraryView(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            "Choose a folder with audiobooks (.mp3, .m4b, .m4a, .flac, .ogg) to get started.",
+            "Add a local folder or pick audio files directly from Google Drive, OneDrive, Dropbox, or any cloud app.",
             style = MaterialTheme.typography.bodyMedium,
             color = preset.secondaryColor
         )
@@ -429,6 +449,16 @@ private fun EmptyLibraryView(
             Icon(Icons.Default.CreateNewFolder, null, Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text(if (scanning) "Scanning..." else "Add audio folder", fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = onPickFiles,
+            enabled = !scanning,
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Icon(Icons.Default.CloudQueue, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Add audio files (Cloud / Drive)")
         }
     }
 }
@@ -926,6 +956,7 @@ private fun FoldersTabView(
     accent: Color,
     onAccent: Color,
     onPickFolder: () -> Unit,
+    onPickFiles: () -> Unit,
     onOpenBook: (AudioBookEntry) -> Unit
 ) {
     val grouped = remember(ctl.library.toList()) {
@@ -963,22 +994,30 @@ private fun FoldersTabView(
     } else {
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = onPickFolder,
-                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent)
-                    ) {
-                        Icon(Icons.Default.CreateNewFolder, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Add folder")
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        Button(
+                            onClick = onPickFolder,
+                            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent)
+                        ) {
+                            Icon(Icons.Default.CreateNewFolder, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Add folder")
+                        }
                     }
-                    OutlinedButton(onClick = { ctl.rescanLibrary() }, enabled = !ctl.scanning) {
-                        Icon(Icons.Default.Refresh, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Rescan")
+                    item {
+                        OutlinedButton(onClick = onPickFiles) {
+                            Icon(Icons.Default.CloudQueue, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Cloud files")
+                        }
+                    }
+                    item {
+                        OutlinedButton(onClick = { ctl.rescanLibrary() }, enabled = !ctl.scanning) {
+                            Icon(Icons.Default.Refresh, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Rescan")
+                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -1084,7 +1123,8 @@ private fun SettingsTabView(
     preset: ThemePreset,
     accent: Color,
     onAccent: Color,
-    onPickFolder: () -> Unit
+    onPickFolder: () -> Unit,
+    onPickFiles: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -1212,15 +1252,24 @@ private fun SettingsTabView(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = onPickFolder,
-                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent)
-                    ) {
-                        Text("Add folder")
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        Button(
+                            onClick = onPickFolder,
+                            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent)
+                        ) {
+                            Text("Add folder")
+                        }
                     }
-                    OutlinedButton(onClick = { ctl.rescanLibrary() }, enabled = !ctl.scanning) {
-                        Text(if (ctl.scanning) "Scanning..." else "Rescan")
+                    item {
+                        OutlinedButton(onClick = onPickFiles) {
+                            Text("Cloud files")
+                        }
+                    }
+                    item {
+                        OutlinedButton(onClick = { ctl.rescanLibrary() }, enabled = !ctl.scanning) {
+                            Text(if (ctl.scanning) "Scanning..." else "Rescan")
+                        }
                     }
                 }
             }
@@ -1243,8 +1292,8 @@ private fun SettingsTabView(
                 )
                 Spacer(Modifier.width(12.dp))
                 Column {
-                    Text("Narrator 0.7.2", fontWeight = FontWeight.Bold, color = preset.textColor)
-                    Text("Themes, Library, Chapters, Bookmarks, Sleep Timer, 10-Band EQ, 6-Mode 3D Visualizer & Tag Editor", style = MaterialTheme.typography.bodySmall, color = preset.secondaryColor)
+                    Text("Narrator 0.7.3", fontWeight = FontWeight.Bold, color = preset.textColor)
+                    Text("Themes, Library, Cloud Audio Files, Chapters, Bookmarks, Sleep Timer, 10-Band EQ, 6-Mode 3D Visualizer & Tag Editor", style = MaterialTheme.typography.bodySmall, color = preset.secondaryColor)
                 }
             }
         }
