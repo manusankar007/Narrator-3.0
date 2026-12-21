@@ -7,6 +7,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.util.Log
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -483,7 +484,9 @@ object LibraryScanner {
         if (needMmr) {
             val mmr = MediaMetadataRetriever()
             try {
-                val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+                val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }
+                    .onFailure { Log.w("NarratorScan", "openFileDescriptor failed for $fileName: ${it.javaClass.simpleName}: ${it.message}") }
+                    .getOrNull()
                 if (pfd != null) {
                     pfd.use { fd ->
                         val ok = runCatching {
@@ -493,6 +496,8 @@ object LibraryScanner {
                                 mmr.setDataSource(fd.fileDescriptor)
                             }
                             true
+                        }.onFailure {
+                            Log.w("NarratorScan", "mmr.setDataSource(fd statSize=${fd.statSize}) failed for $fileName: ${it.javaClass.simpleName}: ${it.message}")
                         }.getOrDefault(false)
                         if (ok) {
                             extractFromMmr(mmr, stem, { title }, { title = it },

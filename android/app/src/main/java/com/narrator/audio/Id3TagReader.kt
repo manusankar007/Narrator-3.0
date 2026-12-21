@@ -2,6 +2,7 @@ package com.narrator.audio
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.charset.Charset
@@ -33,6 +34,8 @@ object Id3TagReader {
         context.contentResolver.openInputStream(uri)?.use { stream ->
             parse(stream)
         }
+    }.onFailure { e ->
+        Log.w("NarratorScan", "Id3TagReader failed for $uri: ${e.javaClass.simpleName}: ${e.message}")
     }.getOrNull()
 
     private fun readFully(stream: InputStream, buf: ByteArray, offset: Int, len: Int): Int {

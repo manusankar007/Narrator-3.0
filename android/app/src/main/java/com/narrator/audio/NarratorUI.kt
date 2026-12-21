@@ -8,12 +8,16 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -111,6 +115,13 @@ fun NarratorAppScreen(
     var eqSheetOpen by remember { mutableStateOf(false) }
     var addMenuOpen by remember { mutableStateOf(false) }
     var tagEditorTarget by remember { mutableStateOf<Pair<AudioBookEntry, TagEditScope>?>(null) }
+
+    // Hoisted scroll states so navigating into an album or settings and coming back
+    // restores the exact scroll position instead of jumping back to the top.
+    val albumsGridState = rememberLazyGridState()
+    val artistsListState = rememberLazyListState()
+    val genresListState = rememberLazyListState()
+    val foldersListState = rememberLazyListState()
 
     val selectedBook = selectedBookId?.let { id -> ctl.library.firstOrNull { it.id == id } }
     BackHandler(enabled = settingsOpen || selectedBook != null) {
@@ -344,6 +355,7 @@ fun NarratorAppScreen(
                         when (activeTab) {
                             LibraryTab.Albums -> AlbumsTabView(
                                 ctl = ctl,
+                                gridState = albumsGridState,
                                 query = searchQuery,
                                 sortMode = sortMode,
                                 onSortChange = { sortMode = it },
@@ -356,6 +368,7 @@ fun NarratorAppScreen(
                             )
                             LibraryTab.Artists -> ArtistsTabView(
                                 ctl = ctl,
+                                listState = artistsListState,
                                 query = searchQuery,
                                 artistMode = artistMode,
                                 onArtistModeChange = { artistMode = it; selectedArtist = null },
@@ -370,6 +383,7 @@ fun NarratorAppScreen(
                             )
                             LibraryTab.Genres -> GenresTabView(
                                 ctl = ctl,
+                                listState = genresListState,
                                 query = searchQuery,
                                 selectedGenre = selectedGenre,
                                 onSelectGenre = { selectedGenre = it },
@@ -380,6 +394,7 @@ fun NarratorAppScreen(
                             )
                             LibraryTab.Folders -> FoldersTabView(
                                 ctl = ctl,
+                                listState = foldersListState,
                                 selectedFolder = selectedFolderPath,
                                 onSelectFolder = { selectedFolderPath = it },
                                 preset = preset,
@@ -521,6 +536,7 @@ private fun filterBooks(books: List<AudioBookEntry>, query: String): List<AudioB
 @Composable
 private fun AlbumsTabView(
     ctl: NarratorController,
+    gridState: LazyGridState,
     query: String,
     sortMode: SortMode,
     onSortChange: (SortMode) -> Unit,
@@ -569,6 +585,7 @@ private fun AlbumsTabView(
         }
 
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Adaptive(minSize = 156.dp),
             contentPadding = PaddingValues(16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -810,6 +827,7 @@ private fun BookGridCard(
 @Composable
 private fun ArtistsTabView(
     ctl: NarratorController,
+    listState: LazyListState,
     query: String,
     artistMode: ArtistMode,
     onArtistModeChange: (ArtistMode) -> Unit,
@@ -899,7 +917,7 @@ private fun ArtistsTabView(
             }
             BookListRows(books = books, ctl = ctl, preset = preset, accent = accent, onOpenBook = onOpenBook)
         } else {
-            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(grouped, key = { it.first }) { (artist, list) ->
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -941,6 +959,7 @@ private fun ArtistsTabView(
 @Composable
 private fun GenresTabView(
     ctl: NarratorController,
+    listState: LazyListState,
     query: String,
     selectedGenre: String?,
     onSelectGenre: (String?) -> Unit,
@@ -977,7 +996,7 @@ private fun GenresTabView(
             BookListRows(books = books, ctl = ctl, preset = preset, accent = accent, onOpenBook = onOpenBook)
         }
     } else {
-        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(grouped, key = { it.first }) { (genre, list) ->
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -1004,6 +1023,7 @@ private fun GenresTabView(
 @Composable
 private fun FoldersTabView(
     ctl: NarratorController,
+    listState: LazyListState,
     selectedFolder: String?,
     onSelectFolder: (String?) -> Unit,
     preset: ThemePreset,
@@ -1046,7 +1066,7 @@ private fun FoldersTabView(
             BookListRows(books = books, ctl = ctl, preset = preset, accent = accent, onOpenBook = onOpenBook)
         }
     } else {
-        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {

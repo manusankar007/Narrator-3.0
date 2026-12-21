@@ -2,6 +2,8 @@ package com.narrator.audio
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
+import java.io.ByteArrayOutputStream
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -26,6 +28,8 @@ data class Mp4Info(
 
 object ChaptersParser {
     private const val MAX_COVER_BYTES = 6 * 1024 * 1024
+    private const val SELECTIVE_MOOV_THRESHOLD = 512L * 1024L
+    private val CHAPTER_TRACK_TYPES = setOf("text", "sbtl", "subt")
 
     fun readChapters(context: Context, uri: Uri, totalDurSecs: Float): List<ParsedChapter> {
         return readMp4Info(context, uri, totalDurSecs)?.chapters ?: emptyList()
@@ -39,10 +43,16 @@ object ChaptersParser {
      */
     fun readMp4Info(context: Context, uri: Uri, knownDurSecs: Float = 0f): Mp4Info? {
         return runCatching {
+            val t0 = System.currentTimeMillis()
             context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                val tOpen = System.currentTimeMillis()
                 FileInputStream(pfd.fileDescriptor).use { fis ->
                     val channel = fis.channel
-                    val moov = readMoov(channel, pfd.statSize) ?: return null
+                    val moov = readMoov(channel, pfd.statSize) ?: run {
+                        Log.w("NarratorScan", "readMp4Info moov=null statSize=${pfd.statSize} uri=$uri")
+                        return null
+                    }
+                    val tMoov = System.currentTimeMillis()
                     val mvhdDur = parseMvhdDuration(moov)
                     val totalDur = if (knownDurSecs > 0f) knownDurSecs else mvhdDur
                     val tags = parseIlst(moov)
@@ -54,6 +64,8 @@ object ChaptersParser {
                     } else {
                         parseQuickTimeChapters(channel, moov)
                     }
+                    val tEnd = System.currentTimeMillis()
+                    Log.i("NarratorScan", "mp4 done: open=${tOpen - t0}ms moov=${tMoov - tOpen}ms (${moov.size}B) chaps=${tEnd - tMoov}ms n=${rawChapters.size}")
                     val chapters = if (rawChapters.size <= 1) {
                         emptyList()
                     } else {
@@ -65,6 +77,8 @@ object ChaptersParser {
                     tags.copy(durSecs = mvhdDur, chapters = chapters)
                 }
             }
+        }.onFailure { e ->
+            Log.w("NarratorScan", "readMp4Info failed for $uri: ${e.javaClass.simpleName}: ${e.message}")
         }.getOrNull()
     }
 
@@ -77,38 +91,164 @@ object ChaptersParser {
         }
         var pos = 0L
         var boxes = 0
-        val hdr = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN)
         while (pos + 8L <= len && boxes < 128) {
             boxes++
-            hdr.clear()
-            ch.position(pos)
-            if (readFully(ch, hdr) < 8) return null
-            hdr.flip()
-            var size = hdr.int.toLong() and 0xFFFFFFFFL
-            val type = ByteArray(4)
-            hdr.get(type)
-            var head = 8L
-            if (size == 1L) {
-                val ext = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN)
-                if (readFully(ch, ext) < 8) return null
-                ext.flip()
-                size = ext.long
-                head = 16L
-            } else if (size == 0L) {
-                if (len == Long.MAX_VALUE) return null
-                size = len - pos
-            }
-            if (size < head || (len != Long.MAX_VALUE && pos + size > len)) return null
-            if (type.contentEquals("moov".toByteArray(Charsets.US_ASCII))) {
-                val bodySize = size - head
+            val box = readBoxHeader(ch, pos, len) ?: return null
+            if (box.type == "moov") {
+                val bodySize = box.end - box.bodyStart
                 if (bodySize <= 0L || bodySize > 128_000_000L) return null
-                val buf = ByteBuffer.allocate(bodySize.toInt())
-                if (readFully(ch, buf) < bodySize.toInt()) return null
-                return buf.array()
+                return if (bodySize > SELECTIVE_MOOV_THRESHOLD) {
+                    readSelectiveMoov(ch, box.bodyStart, box.end)
+                } else {
+                    readRange(ch, box.bodyStart, box.end, SELECTIVE_MOOV_THRESHOLD.toInt())
+                }
             }
-            pos += size
+            pos = box.end
         }
         return null
+    }
+
+    private data class BoxHeader(val type: String, val bodyStart: Long, val end: Long)
+
+    private fun readBoxHeader(ch: FileChannel, pos: Long, limit: Long): BoxHeader? {
+        if (pos + 8L > limit) return null
+        val hdr = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN)
+        ch.position(pos)
+        if (readFully(ch, hdr) < 8) return null
+        hdr.flip()
+        var size = hdr.int.toLong() and 0xFFFFFFFFL
+        val typeBytes = ByteArray(4)
+        hdr.get(typeBytes)
+        val type = String(typeBytes, Charsets.ISO_8859_1)
+        var head = 8L
+        if (size == 1L) {
+            if (pos + 16L > limit) return null
+            val ext = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN)
+            if (readFully(ch, ext) < 8) return null
+            ext.flip()
+            size = ext.long
+            head = 16L
+        } else if (size == 0L) {
+            if (limit == Long.MAX_VALUE) return null
+            size = limit - pos
+        }
+        if (size < head || size > limit - pos) return null
+        return BoxHeader(type, pos + head, pos + size)
+    }
+
+    private fun readRange(ch: FileChannel, start: Long, end: Long, maxBytes: Int): ByteArray? {
+        val lenLong = end - start
+        if (lenLong < 0L || lenLong > maxBytes.toLong()) return null
+        val len = lenLong.toInt()
+        if (len == 0) return ByteArray(0)
+        val buf = ByteBuffer.allocate(len)
+        ch.position(start)
+        if (readFully(ch, buf) < len) return null
+        return buf.array()
+    }
+
+    private fun writeBox(out: ByteArrayOutputStream, type: String, body: ByteArray) {
+        val total = body.size + 8
+        out.write((total ushr 24) and 0xFF)
+        out.write((total ushr 16) and 0xFF)
+        out.write((total ushr 8) and 0xFF)
+        out.write(total and 0xFF)
+        val tb = type.toByteArray(Charsets.ISO_8859_1)
+        for (i in 0 until 4) out.write(if (i < tb.size) tb[i].toInt() and 0xFF else 0x20)
+        out.write(body)
+    }
+
+    /**
+     * Walks a large `moov` (>512 KB) selectively so multi-MB audio sample tables
+     * (`trak/mdia/minf/stbl`) are skipped without reading them over slow cloud SAF streams.
+     */
+    private fun readSelectiveMoov(ch: FileChannel, bodyStart: Long, bodyEnd: Long): ByteArray? {
+        val out = ByteArrayOutputStream(128 * 1024)
+        var pos = bodyStart
+        var count = 0
+        while (pos + 8L <= bodyEnd && count < 512) {
+            count++
+            val box = readBoxHeader(ch, pos, bodyEnd) ?: break
+            val bodySize = box.end - box.bodyStart
+            when (box.type) {
+                "mvhd", "udta", "meta" -> {
+                    readRange(ch, box.bodyStart, box.end, 24 * 1024 * 1024)?.let {
+                        writeBox(out, box.type, it)
+                    }
+                }
+                "trak" -> {
+                    val trakBody = if (bodySize <= 256L * 1024L) {
+                        readRange(ch, box.bodyStart, box.end, 256 * 1024)
+                    } else {
+                        readSelectiveTrak(ch, box.bodyStart, box.end)
+                    }
+                    if (trakBody != null) writeBox(out, "trak", trakBody)
+                }
+            }
+            pos = box.end
+        }
+        return out.toByteArray().takeIf { it.isNotEmpty() }
+    }
+
+    private fun readSelectiveTrak(ch: FileChannel, trakStart: Long, trakEnd: Long): ByteArray? {
+        val out = ByteArrayOutputStream(4096)
+        var pos = trakStart
+        var count = 0
+        while (pos + 8L <= trakEnd && count < 128) {
+            count++
+            val box = readBoxHeader(ch, pos, trakEnd) ?: break
+            val bodySize = box.end - box.bodyStart
+            when (box.type) {
+                "tkhd", "tref" -> {
+                    readRange(ch, box.bodyStart, box.end, 256 * 1024)?.let {
+                        writeBox(out, box.type, it)
+                    }
+                }
+                "mdia" -> {
+                    val mdiaBody = if (bodySize <= 256L * 1024L) {
+                        readRange(ch, box.bodyStart, box.end, 256 * 1024)
+                    } else {
+                        readSelectiveMdia(ch, box.bodyStart, box.end)
+                    }
+                    if (mdiaBody != null) writeBox(out, "mdia", mdiaBody)
+                }
+            }
+            pos = box.end
+        }
+        return out.toByteArray().takeIf { it.isNotEmpty() }
+    }
+
+    private fun readSelectiveMdia(ch: FileChannel, mdiaStart: Long, mdiaEnd: Long): ByteArray? {
+        val boxes = mutableListOf<BoxHeader>()
+        var pos = mdiaStart
+        var count = 0
+        while (pos + 8L <= mdiaEnd && count < 64) {
+            count++
+            val box = readBoxHeader(ch, pos, mdiaEnd) ?: break
+            boxes.add(box)
+            pos = box.end
+        }
+        var hdlrType: String? = null
+        val out = ByteArrayOutputStream(2048)
+        for (box in boxes) {
+            if (box.type == "mdhd" || box.type == "hdlr") {
+                val data = readRange(ch, box.bodyStart, box.end, 64 * 1024) ?: continue
+                if (box.type == "hdlr" && data.size >= 12) {
+                    hdlrType = String(data, 8, 4, Charsets.US_ASCII)
+                }
+                writeBox(out, box.type, data)
+            }
+        }
+        if (hdlrType == null || hdlrType in CHAPTER_TRACK_TYPES) {
+            for (box in boxes) {
+                if (box.type == "minf") {
+                    readRange(ch, box.bodyStart, box.end, 16 * 1024 * 1024)?.let {
+                        writeBox(out, "minf", it)
+                    }
+                }
+            }
+        }
+        return out.toByteArray().takeIf { it.isNotEmpty() }
     }
 
     private fun parseMvhdDuration(moov: ByteArray): Float {
@@ -428,27 +568,51 @@ object ChaptersParser {
 
         val n = minOf(starts.size, si)
         val out = mutableListOf<ParsedChapter>()
-        for (i in 0 until n) {
-            val sz = sizes[i]
-            val title = if (sz < 2) {
-                ""
-            } else {
-                val buf = ByteBuffer.allocate(sz)
-                ch.position(sampleOffsets[i])
-                if (readFully(ch, buf) < sz) break
-                val bytes = buf.array()
-                val txtLen = ((bytes[0].toInt() and 0xFF) shl 8) or (bytes[1].toInt() and 0xFF)
-                val safeLen = txtLen.coerceIn(0, sz - 2)
-                if (safeLen >= 2 && bytes[2] == 0xFE.toByte() && bytes[3] == 0xFF.toByte()) {
-                    String(bytes, 4, safeLen - 2, Charsets.UTF_16BE).trim()
-                } else if (safeLen >= 2 && bytes[2] == 0xFF.toByte() && bytes[3] == 0xFE.toByte()) {
-                    String(bytes, 4, safeLen - 2, Charsets.UTF_16LE).trim()
-                } else {
-                    String(bytes, 2, safeLen, Charsets.UTF_8).trim()
-                }
+        var idx = 0
+        while (idx < n) {
+            val sz0 = sizes[idx]
+            if (sz0 < 2) {
+                out.add(ParsedChapter((starts[idx].toDouble() / ts).toFloat(), "Chapter ${idx + 1}"))
+                idx++
+                continue
             }
-            out.add(ParsedChapter((starts[i].toDouble() / ts).toFloat(), title.ifBlank { "Chapter ${i + 1}" }))
+            // Coalesce contiguous or nearby ascending samples to minimize SAF round-trips.
+            val spanStart = sampleOffsets[idx]
+            var spanEnd = spanStart + sz0
+            var batchEndIdx = idx + 1
+            while (batchEndIdx < n) {
+                val nextSz = sizes[batchEndIdx]
+                if (nextSz < 2) break
+                val nextOff = sampleOffsets[batchEndIdx]
+                val nextEnd = nextOff + nextSz
+                if (nextOff < spanEnd || nextOff - spanEnd > 65_536L || nextEnd - spanStart > 262_144L) break
+                spanEnd = nextEnd
+                batchEndIdx++
+            }
+            val spanLen = (spanEnd - spanStart).toInt()
+            val spanBuf = ByteBuffer.allocate(spanLen)
+            ch.position(spanStart)
+            if (readFully(ch, spanBuf) < spanLen) break
+            val bytes = spanBuf.array()
+            for (k in idx until batchEndIdx) {
+                val rel = (sampleOffsets[k] - spanStart).toInt()
+                val title = decodeChapterSample(bytes, rel, sizes[k])
+                out.add(ParsedChapter((starts[k].toDouble() / ts).toFloat(), title.ifBlank { "Chapter ${k + 1}" }))
+            }
+            idx = batchEndIdx
         }
         return out.takeIf { it.isNotEmpty() }
+    }
+
+    private fun decodeChapterSample(bytes: ByteArray, off: Int, sz: Int): String {
+        val txtLen = ((bytes[off].toInt() and 0xFF) shl 8) or (bytes[off + 1].toInt() and 0xFF)
+        val safeLen = txtLen.coerceIn(0, sz - 2)
+        return if (safeLen >= 2 && bytes[off + 2] == 0xFE.toByte() && bytes[off + 3] == 0xFF.toByte()) {
+            String(bytes, off + 4, safeLen - 2, Charsets.UTF_16BE).trim()
+        } else if (safeLen >= 2 && bytes[off + 2] == 0xFF.toByte() && bytes[off + 3] == 0xFE.toByte()) {
+            String(bytes, off + 4, safeLen - 2, Charsets.UTF_16LE).trim()
+        } else {
+            String(bytes, off + 2, safeLen, Charsets.UTF_8).trim()
+        }
     }
 }

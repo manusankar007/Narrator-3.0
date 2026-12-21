@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -29,7 +30,9 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -74,6 +77,7 @@ class NarratorController(
     private var pollJob: Job? = null
     private var scanJob: Job? = null
     private var lastPersistElapsedMs = 0L
+    private var lastResumeScanMs = 0L
     private val lazyTrackEnrichIds = mutableSetOf<String>()
 
     private val playerListener = object : Player.Listener {
@@ -502,9 +506,15 @@ class NarratorController(
         showToast("Removed from library")
     }
 
+    fun onAppForeground() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastResumeScanMs < 12_000L) return
+        resumeMissingMetadataIfNeeded()
+    }
+
     /**
-     * Automatically resumes metadata enrichment on launch if previous scan left placeholder
-     * entries (e.g. app was closed mid-scan or Google Drive was temporarily slow/offline).
+     * Automatically resumes metadata enrichment when returning to foreground if any cloud or
+     * local folders are still missing tags (e.g., if Google Drive was blocked while screen-off).
      */
     private fun resumeMissingMetadataIfNeeded() {
         if (scanning || saved.roots.isEmpty()) return
@@ -512,6 +522,7 @@ class NarratorController(
             it.rootUriString != LibraryScanner.IMPORTED_ROOT && !it.enriched && !it.hasMetadata()
         }
         if (hasMissing) {
+            lastResumeScanMs = SystemClock.elapsedRealtime()
             rescanLibrary(onlyMissing = true)
         }
     }
@@ -567,20 +578,27 @@ class NarratorController(
             val snap = library.toList()
             withContext(Dispatchers.IO) { StateStore.saveLibrary(context, snap) }
 
-            // Phase 2: enrich metadata, covers & chapters (un-enriched folders first!) with
-            // bounded parallelism so one slow cloud file doesn't stall the entire library.
+            // Phase 2: prioritize lightweight MP3 header folders before heavy single-file M4B/MP4
+            // containers so fast books populate immediately instead of starving behind 1GB+ M4Bs.
+            fun containerTier(df: LibraryScanner.DiscoveredFolder): Int {
+                val ext = df.files.firstOrNull()?.fileName?.substringAfterLast('.', "")?.lowercase() ?: ""
+                return if (df.files.size == 1 && ext in setOf("m4b", "m4a", "mp4")) 1 else 0
+            }
+
             val targets = if (onlyMissing) {
                 folders.filter { df ->
                     val prev = previousByFolder["${df.rootUriString}|${df.folderPath}"].orEmpty()
                     prev.isEmpty() || prev.any { !it.enriched && !it.hasMetadata() }
-                }
+                }.sortedWith(compareBy<LibraryScanner.DiscoveredFolder> { containerTier(it) }.thenBy { it.folderPath.lowercase() })
             } else {
-                val missingFirst = folders.sortedBy { df ->
-                    val prev = previousByFolder["${df.rootUriString}|${df.folderPath}"].orEmpty()
-                    if (prev.any { it.enriched || it.hasMetadata() }) 1 else 0
-                }
-                missingFirst
+                folders.sortedWith(
+                    compareBy<LibraryScanner.DiscoveredFolder> { df ->
+                        val prev = previousByFolder["${df.rootUriString}|${df.folderPath}"].orEmpty()
+                        if (prev.any { it.enriched || it.hasMetadata() }) 1 else 0
+                    }.thenBy { containerTier(it) }.thenBy { it.folderPath.lowercase() }
+                )
             }
+            Log.i("NarratorScan", "phase2 targets count=${targets.size} first3=${targets.take(3).map { it.folderPath.substringAfterLast('/') }}")
 
             if (targets.isEmpty()) {
                 scanning = false
@@ -590,21 +608,36 @@ class NarratorController(
 
             val total = targets.size
             val done = AtomicInteger(0)
-            val semaphore = Semaphore(3)
+            val semaphore = Semaphore(2)
+            val largeContainerMutex = Mutex()
             scanProgress = "Reading tags 0/$total..."
+            if (roots.any { it.uriString.contains("docs.storage") }) {
+                // Give OS netpolicy / Drive provider a brief beat to transition to BTOP allowlist.
+                delay(350L)
+            }
+            Log.i("NarratorScan", "Start phase 2: folders=${folders.size} targets=$total onlyMissing=$onlyMissing")
 
             targets.map { df ->
                 async {
                     val folderKey = "${df.rootUriString}|${df.folderPath}"
                     val placeholderId = LibraryScanner.fnv1aHex(folderKey)
                     val prevEntries = previousByFolder[folderKey].orEmpty()
+                    val isLargeContainer = containerTier(df) == 1
                     val enriched = semaphore.withPermit {
-                        withContext(Dispatchers.IO) {
-                            LibraryScanner.enrichFolder(context, df) { preview ->
-                                scope.launch {
-                                    val idx = library.indexOfFirst { it.id == preview.id }
-                                    if (idx >= 0) {
-                                        library[idx] = preview
+                        if (isLargeContainer) {
+                            largeContainerMutex.withLock {
+                                withContext(Dispatchers.IO) {
+                                    LibraryScanner.enrichFolder(context, df)
+                                }
+                            }
+                        } else {
+                            withContext(Dispatchers.IO) {
+                                LibraryScanner.enrichFolder(context, df) { preview ->
+                                    scope.launch {
+                                        val idx = library.indexOfFirst { it.id == preview.id }
+                                        if (idx >= 0) {
+                                            library[idx] = preview
+                                        }
                                     }
                                 }
                             }
@@ -612,6 +645,7 @@ class NarratorController(
                     }
                     val count = done.incrementAndGet()
                     scanProgress = "Reading tags $count/$total..."
+                    Log.i("NarratorScan", "Done $count/$total: ${df.folderPath.substringAfterLast('/')} enriched=${enriched.size} meta=${enriched.any { it.hasMetadata() }}")
 
                     if (enriched.isNotEmpty()) {
                         val gotUsefulMeta = enriched.any { it.hasMetadata() }
@@ -632,7 +666,7 @@ class NarratorController(
                         }
                     }
                     // Persist incrementally so enriched tags aren't lost if closed mid-scan
-                    if (count % 2 == 0 || count == total) {
+                    if (isLargeContainer || count % 2 == 0 || count == total) {
                         val snapNow = library.toList()
                         withContext(Dispatchers.IO) { StateStore.saveLibrary(context, snapNow) }
                     }
@@ -647,7 +681,9 @@ class NarratorController(
             scanProgress = null
             val stillMissing = library.count { !it.enriched && !it.hasMetadata() }
             if (stillMissing > 0) {
-                showToast("Found ${library.size} audiobook(s) · $stillMissing couldn't be read from provider")
+                val hasDrive = saved.roots.any { it.uriString.contains("docs.storage") }
+                val hint = if (hasDrive) " (allow Google Drive Unrestricted battery/data or tap Rescan)" else ""
+                showToast("Found ${library.size} books · $stillMissing couldn't be read$hint")
             } else {
                 showToast("Found ${library.size} audiobook${if (library.size == 1) "" else "s"}")
             }
