@@ -211,54 +211,60 @@ object LibraryScanner {
         val firstFile = df.files.firstOrNull() ?: return emptyList()
         val firstScanned = inspectUri(context, firstFile.uri, firstFile.fileName, df.folderPath, hasFolderCover)
 
-        if (onPreview != null && df.files.size > 1 && firstScanned.chapters.size <= 1) {
+        val isCloudFolder = isCloudUri(firstFile.uri)
+        if (df.files.size > 1 && firstScanned.chapters.size <= 1) {
             val previewId = fnv1aHex("${df.rootUriString}|${df.folderPath}")
             val previewCover = resolveCover(context, previewId, firstScanned.embeddedArt, df.folderCoverUri, firstFile.uri)
             val folderTitle = df.folderPath.substringAfterLast('/').ifBlank { firstFile.fileName.substringBeforeLast('.') }
             val hasMeta = firstScanned.artist.isNotBlank() || firstScanned.albumArtist.isNotBlank() ||
                 firstScanned.genre.isNotBlank() || previewCover != null || firstScanned.durSecs > 0f
-            if (hasMeta) {
-                val previewTracks = df.files.mapIndexed { idx, f ->
-                    if (idx == 0) {
-                        AudioTrack(
-                            uriString = firstScanned.uri.toString(),
-                            title = firstScanned.title,
-                            artist = firstScanned.artist,
-                            genre = firstScanned.genre,
-                            durSecs = firstScanned.durSecs,
-                            startSecs = 0f,
-                            folderPath = firstScanned.folderPath,
-                            fileName = firstScanned.fileName,
-                            trackNum = firstScanned.trackNum,
-                            discNum = firstScanned.discNum,
-                            composer = firstScanned.composer
-                        )
-                    } else {
-                        AudioTrack(
-                            uriString = f.uri.toString(),
-                            title = f.fileName.substringBeforeLast('.'),
-                            folderPath = df.folderPath,
-                            fileName = f.fileName
-                        )
-                    }
-                }
-                onPreview(
-                    AudioBookEntry(
-                        id = previewId,
-                        title = firstScanned.album.ifBlank { folderTitle },
-                        author = firstScanned.artist,
-                        albumArtist = firstScanned.albumArtist.ifBlank { firstScanned.artist },
+            val previewTracks = df.files.mapIndexed { idx, f ->
+                if (idx == 0) {
+                    AudioTrack(
+                        uriString = firstScanned.uri.toString(),
+                        title = firstScanned.title,
+                        artist = firstScanned.artist,
                         genre = firstScanned.genre,
-                        year = firstScanned.year,
-                        rootUriString = df.rootUriString,
-                        folderPath = df.folderPath,
-                        tracks = previewTracks,
-                        coverPath = previewCover?.coverPath,
-                        backdropPath = previewCover?.backdropPath,
-                        dominantRgb = previewCover?.dominantRgb,
-                        enriched = true
+                        durSecs = firstScanned.durSecs,
+                        startSecs = 0f,
+                        folderPath = firstScanned.folderPath,
+                        fileName = firstScanned.fileName,
+                        trackNum = firstScanned.trackNum,
+                        discNum = firstScanned.discNum,
+                        composer = firstScanned.composer
                     )
-                )
+                } else {
+                    AudioTrack(
+                        uriString = f.uri.toString(),
+                        title = f.fileName.substringBeforeLast('.'),
+                        folderPath = df.folderPath,
+                        fileName = f.fileName
+                    )
+                }
+            }
+            val previewEntry = AudioBookEntry(
+                id = previewId,
+                title = firstScanned.album.ifBlank { folderTitle },
+                author = firstScanned.artist,
+                albumArtist = firstScanned.albumArtist.ifBlank { firstScanned.artist },
+                genre = firstScanned.genre,
+                year = firstScanned.year,
+                rootUriString = df.rootUriString,
+                folderPath = df.folderPath,
+                tracks = previewTracks,
+                coverPath = previewCover?.coverPath,
+                backdropPath = previewCover?.backdropPath,
+                dominantRgb = previewCover?.dominantRgb,
+                enriched = hasMeta
+            )
+            // Lazy cloud scan: for multi-track folders on cloud storage (e.g. Google Drive),
+            // stop after Track 1 so 107 books need ~107 opens instead of ~3,000+. Remaining
+            // track titles/durations are filled lazily when the user opens that book.
+            if (isCloudFolder) {
+                return listOf(previewEntry)
+            }
+            if (onPreview != null && hasMeta) {
+                onPreview(previewEntry)
             }
         }
 
@@ -284,6 +290,33 @@ object LibraryScanner {
             entries.add(buildFolderBook(context, df.rootUriString, df.folderPath, nonChaptered, df.folderCoverUri))
         }
         return entries
+    }
+
+    /**
+     * Lazily fills per-track metadata (titles, track numbers, artists, durations) for a
+     * multi-track cloud book after the user opens it.
+     */
+    fun enrichBookTracks(context: Context, entry: AudioBookEntry): AudioBookEntry {
+        if (entry.tracks.size <= 1) return entry
+        val hasCover = entry.coverPath != null
+        val updatedTracks = entry.tracks.map { t ->
+            val alreadyRich = t.artist.isNotBlank() || t.durSecs > 0f || t.trackNum != null
+            if (alreadyRich) {
+                t
+            } else {
+                val sf = inspectUri(context, Uri.parse(t.uriString), t.fileName, t.folderPath, hasCover)
+                t.copy(
+                    title = sf.title,
+                    artist = sf.artist.ifBlank { t.artist },
+                    genre = sf.genre.ifBlank { t.genre },
+                    durSecs = if (sf.durSecs > 0f) sf.durSecs else t.durSecs,
+                    trackNum = sf.trackNum ?: t.trackNum,
+                    discNum = sf.discNum ?: t.discNum,
+                    composer = sf.composer.ifBlank { t.composer }
+                )
+            }
+        }.sortedWith(compareBy<AudioTrack> { it.trackNum ?: Int.MAX_VALUE }.thenBy { it.fileName.lowercase() })
+        return entry.copy(tracks = updatedTracks)
     }
 
     fun copyUriToInternal(context: Context, uri: Uri, displayName: String): Uri? = runCatching {
@@ -437,7 +470,8 @@ object LibraryScanner {
         // Keep the ParcelFileDescriptor OPEN until after extractMetadata() & embeddedPicture finish!
         val isCloud = isCloudUri(uri)
         val hasCoreTags = (artist.isNotBlank() || albumArtist.isNotBlank()) && album.isNotBlank()
-        val needMmr = if (isCloud && ext == "mp3" && hasCoreTags && (art != null || hasFolderCover)) {
+        val isHeaderFormat = ext == "mp3" || ext == "m4b" || ext == "m4a" || ext == "mp4"
+        val needMmr = if (isCloud && isHeaderFormat && hasCoreTags && (art != null || hasFolderCover)) {
             false
         } else {
             durSecs <= 0f ||

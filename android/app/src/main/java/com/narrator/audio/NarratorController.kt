@@ -74,6 +74,7 @@ class NarratorController(
     private var pollJob: Job? = null
     private var scanJob: Job? = null
     private var lastPersistElapsedMs = 0L
+    private val lazyTrackEnrichIds = mutableSetOf<String>()
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(playing: Boolean) {
@@ -666,6 +667,27 @@ class NarratorController(
         StateStore.saveState(context, saved)
 
         loadMediaItemsIntoPlayer(entry, startIdx, startSecs * 1000L, autoplay)
+        lazyEnrichTracksIfNeeded(entry)
+    }
+
+    private fun lazyEnrichTracksIfNeeded(entry: AudioBookEntry) {
+        if (entry.tracks.size <= 1) return
+        val needsTracks = entry.tracks.drop(1).any { it.artist.isBlank() && it.durSecs <= 0f && it.trackNum == null }
+        if (!needsTracks || !lazyTrackEnrichIds.add(entry.id)) return
+        scope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                LibraryScanner.enrichBookTracks(context, entry)
+            }
+            val idx = library.indexOfFirst { it.id == entry.id }
+            if (idx >= 0) {
+                library[idx] = updated
+            }
+            if (currentEntry?.id == entry.id) {
+                currentEntry = updated
+            }
+            val snap = library.toList()
+            withContext(Dispatchers.IO) { StateStore.saveLibrary(context, snap) }
+        }
     }
 
     fun openBookAtTrack(entry: AudioBookEntry, trackIndex: Int, seekSecs: Long = 0L, autoplay: Boolean = true) {
@@ -686,6 +708,7 @@ class NarratorController(
         StateStore.saveState(context, saved)
 
         loadMediaItemsIntoPlayer(entry, safeIdx, safeSecs * 1000L, autoplay)
+        lazyEnrichTracksIfNeeded(entry)
     }
 
     fun playTrack(trackIndex: Int, seekSecs: Long = 0L, autoplay: Boolean = true) {
