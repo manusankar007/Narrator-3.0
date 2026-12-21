@@ -1,6 +1,8 @@
 package com.narrator.audio
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Point
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -140,13 +142,16 @@ object LibraryScanner {
     }
 
     /**
-     * Builds an instant placeholder entry from a discovered folder (no MediaMetadataRetriever IPC).
+     * Builds instant placeholder entries from a discovered folder, preserving any previously
+     * enriched books (including chaptered `.m4b` entries whose IDs are URI-based).
      */
-    fun placeholderEntry(df: DiscoveredFolder, cached: AudioBookEntry? = null): AudioBookEntry {
-        val id = fnv1aHex("${df.rootUriString}|${df.folderPath}")
-        if (cached != null && cached.tracks.size == df.files.size) {
-            return cached
+    fun placeholderEntries(df: DiscoveredFolder, cached: List<AudioBookEntry>): List<AudioBookEntry> {
+        val enrichedCached = cached.filter { it.enriched || it.hasMetadata() }
+        if (enrichedCached.isNotEmpty()) {
+            return enrichedCached
         }
+        val existingCover = cached.firstOrNull { it.coverPath != null }
+        val id = fnv1aHex("${df.rootUriString}|${df.folderPath}")
         val first = df.files.first()
         val folderTitle = df.folderPath.substringAfterLast('/')
             .ifBlank { first.fileName.substringBeforeLast('.') }
@@ -158,19 +163,22 @@ object LibraryScanner {
                 fileName = f.fileName
             )
         }
-        return AudioBookEntry(
-            id = id,
-            title = folderTitle,
-            author = "",
-            albumArtist = "",
-            genre = "",
-            year = null,
-            rootUriString = df.rootUriString,
-            folderPath = df.folderPath,
-            tracks = tracks,
-            coverPath = cached?.coverPath,
-            backdropPath = cached?.backdropPath,
-            dominantRgb = cached?.dominantRgb
+        return listOf(
+            AudioBookEntry(
+                id = id,
+                title = folderTitle,
+                author = "",
+                albumArtist = "",
+                genre = "",
+                year = null,
+                rootUriString = df.rootUriString,
+                folderPath = df.folderPath,
+                tracks = tracks,
+                coverPath = existingCover?.coverPath,
+                backdropPath = existingCover?.backdropPath,
+                dominantRgb = existingCover?.dominantRgb,
+                enriched = false
+            )
         )
     }
 
@@ -178,7 +186,10 @@ object LibraryScanner {
      * Phase 2 (enrichment): reads full tags, cover art, and M4B/M4A chapters for one folder.
      */
     fun enrichFolder(context: Context, df: DiscoveredFolder): List<AudioBookEntry> {
-        val scanned = df.files.map { f -> inspectUri(context, f.uri, f.fileName, df.folderPath) }
+        val hasFolderCover = df.folderCoverUri != null
+        val scanned = df.files.map { f ->
+            inspectUri(context, f.uri, f.fileName, df.folderPath, hasFolderCover)
+        }
         val entries = mutableListOf<AudioBookEntry>()
         val nonChaptered = mutableListOf<ScannedFile>()
         for (sf in scanned) {
@@ -238,12 +249,12 @@ object LibraryScanner {
     fun scanSingleFiles(context: Context, uris: List<Pair<Uri, String>>): List<AudioBookEntry> {
         val entries = mutableListOf<AudioBookEntry>()
         for ((uri, origName) in uris) {
-            val sf = inspectUri(context, uri, origName, "Cloud & Imported")
+            val sf = inspectUri(context, uri, origName, "Cloud & Imported", hasFolderCover = false)
             if (sf.chapters.size > 1) {
                 entries.add(buildChapteredBook(context, IMPORTED_ROOT, sf, null))
             } else {
                 val id = fnv1aHex(uri.toString())
-                val cover = resolveCover(context, id, sf.embeddedArt, null)
+                val cover = resolveCover(context, id, sf.embeddedArt, null, sf.uri)
                 val track = AudioTrack(
                     uriString = sf.uri.toString(),
                     title = sf.title,
@@ -257,6 +268,8 @@ object LibraryScanner {
                     discNum = sf.discNum,
                     composer = sf.composer
                 )
+                val hasMeta = sf.artist.isNotBlank() || sf.albumArtist.isNotBlank() ||
+                    sf.genre.isNotBlank() || cover != null || sf.durSecs > 0f
                 entries.add(
                     AudioBookEntry(
                         id = id,
@@ -270,7 +283,8 @@ object LibraryScanner {
                         tracks = listOf(track),
                         coverPath = cover?.coverPath,
                         backdropPath = cover?.backdropPath,
-                        dominantRgb = cover?.dominantRgb
+                        dominantRgb = cover?.dominantRgb,
+                        enriched = hasMeta
                     )
                 )
             }
@@ -278,9 +292,16 @@ object LibraryScanner {
         return entries
     }
 
-    private fun inspectUri(context: Context, uri: Uri, rawFileName: String, folderPath: String): ScannedFile {
+    private fun inspectUri(
+        context: Context,
+        uri: Uri,
+        rawFileName: String,
+        folderPath: String,
+        hasFolderCover: Boolean
+    ): ScannedFile {
         val fileName = rawFileName.ifBlank { queryDisplayInfo(context, uri).first }
         val stem = fileName.substringBeforeLast('.')
+        val ext = fileName.substringAfterLast('.', "").lowercase()
         var title = stem
         var artist = ""
         var albumArtist = ""
@@ -292,84 +313,124 @@ object LibraryScanner {
         var composer = ""
         var durSecs = 0f
         var art: ByteArray? = null
+        var chapters: List<ParsedChapter> = emptyList()
 
-        val mmr = MediaMetadataRetriever()
-        var mmrOk = false
-        try {
-            // Prefer ParcelFileDescriptor — works much more reliably across SAF / SD card / OEM ROMs
-            // than setDataSource(context, uri), which silently fails on many tree document URIs.
-            val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
-            if (pfd != null) {
-                pfd.use {
-                    if (it.statSize > 0L) {
-                        mmr.setDataSource(it.fileDescriptor, 0L, it.statSize)
-                    } else {
-                        mmr.setDataSource(it.fileDescriptor)
-                    }
-                    mmrOk = true
-                }
-            }
-        } catch (_: Throwable) {
-            mmrOk = false
-        }
-        if (!mmrOk) {
-            try {
-                mmr.setDataSource(context, uri)
-                mmrOk = true
-            } catch (_: Throwable) {
-            }
-        }
-        try {
-            if (mmrOk) {
-                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()?.takeIf { it.isNotEmpty() }?.let { title = it }
-                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim()?.takeIf { it.isNotEmpty() }?.let { artist = it }
-                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)?.trim()?.takeIf { it.isNotEmpty() }?.let { albumArtist = it }
-                // Audiobook files (.m4b/.m4a) often store the author/narrator under AUTHOR
-                if (artist.isBlank()) {
-                    mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_AUTHOR)?.trim()?.takeIf { it.isNotEmpty() }?.let { artist = it }
-                }
-                if (albumArtist.isBlank()) {
-                    mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_AUTHOR)?.trim()?.takeIf { it.isNotEmpty() }?.let { albumArtist = it }
-                }
-                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim()?.takeIf { it.isNotEmpty() }?.let { album = it }
-                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)?.trim()?.takeIf { it.isNotEmpty() }?.let { genre = it }
-                val dateStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)
-                    ?: mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)
-                year = dateStr?.trim()?.take(4)?.toIntOrNull()
-                trackNum = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
-                    ?.substringBefore('/')?.trim()?.toIntOrNull()
-                discNum = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)
-                    ?.substringBefore('/')?.trim()?.toIntOrNull()
-                composer = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COMPOSER)?.trim() ?: ""
-                durSecs = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000f
-                art = mmr.embeddedPicture
-            }
-        } catch (_: Throwable) {
-        } finally {
-            runCatching { mmr.release() }
-        }
-
-        val ext = fileName.substringAfterLast('.', "").lowercase()
-        // Fallback pure-Kotlin ID3v2.2/v2.3/v2.4 header parser for MP3 (or when MMR missed tags/art)
-        if (ext == "mp3" || artist.isBlank() || albumArtist.isBlank() || album.isBlank() || art == null) {
+        // Fast header-only parsers FIRST so cloud providers (Google Drive, OneDrive, Dropbox)
+        // don't download/seek the full audio file just to read tags & cover art.
+        if (ext == "mp3") {
             val id3 = Id3TagReader.read(context, uri)
             if (id3 != null) {
-                if (title == stem && !id3.title.isNullOrBlank()) title = id3.title
-                if (artist.isBlank() && !id3.artist.isNullOrBlank()) artist = id3.artist
-                if (albumArtist.isBlank() && !id3.albumArtist.isNullOrBlank()) albumArtist = id3.albumArtist
-                if (album.isBlank() && !id3.album.isNullOrBlank()) album = id3.album
-                if (genre.isBlank() && !id3.genre.isNullOrBlank()) genre = id3.genre
-                if (year == null && id3.year != null) year = id3.year
-                if (trackNum == null && id3.trackNum != null) trackNum = id3.trackNum
-                if (discNum == null && id3.discNum != null) discNum = id3.discNum
-                if (composer.isBlank() && !id3.composer.isNullOrBlank()) composer = id3.composer
-                if (art == null && id3.coverBytes != null) art = id3.coverBytes
+                if (!id3.title.isNullOrBlank()) title = id3.title
+                if (!id3.artist.isNullOrBlank()) artist = id3.artist
+                if (!id3.albumArtist.isNullOrBlank()) albumArtist = id3.albumArtist
+                if (!id3.album.isNullOrBlank()) album = id3.album
+                if (!id3.genre.isNullOrBlank()) genre = id3.genre
+                if (id3.year != null) year = id3.year
+                if (id3.trackNum != null) trackNum = id3.trackNum
+                if (id3.discNum != null) discNum = id3.discNum
+                if (!id3.composer.isNullOrBlank()) composer = id3.composer
+                if (id3.coverBytes != null) art = id3.coverBytes
+            }
+        } else if (ext == "m4b" || ext == "m4a" || ext == "mp4") {
+            val mp4 = ChaptersParser.readMp4Info(context, uri)
+            if (mp4 != null) {
+                if (!mp4.title.isNullOrBlank()) title = mp4.title
+                if (!mp4.artist.isNullOrBlank()) artist = mp4.artist
+                if (!mp4.albumArtist.isNullOrBlank()) albumArtist = mp4.albumArtist
+                if (!mp4.album.isNullOrBlank()) album = mp4.album
+                if (!mp4.genre.isNullOrBlank()) genre = mp4.genre
+                if (mp4.year != null) year = mp4.year
+                if (mp4.trackNum != null) trackNum = mp4.trackNum
+                if (mp4.discNum != null) discNum = mp4.discNum
+                if (!mp4.composer.isNullOrBlank()) composer = mp4.composer
+                if (mp4.durSecs > 0f) durSecs = mp4.durSecs
+                if (mp4.coverBytes != null) art = mp4.coverBytes
+                chapters = mp4.chapters
             }
         }
 
-        val chapters = if (ext == "m4b" || ext == "m4a" || ext == "mp4") {
-            ChaptersParser.readChapters(context, uri, durSecs)
-        } else emptyList()
+        // Only invoke MediaMetadataRetriever when duration, essential tags, or cover art are still missing.
+        // Keep the ParcelFileDescriptor OPEN until after extractMetadata() & embeddedPicture finish!
+        // Closing it early breaks proxy file descriptors used by Google Drive, OneDrive, and Dropbox.
+        val needMmr = durSecs <= 0f ||
+            (artist.isBlank() && albumArtist.isBlank()) ||
+            album.isBlank() ||
+            (art == null && !hasFolderCover)
+
+        if (needMmr) {
+            val mmr = MediaMetadataRetriever()
+            try {
+                val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+                if (pfd != null) {
+                    pfd.use { fd ->
+                        val ok = runCatching {
+                            if (fd.statSize > 0L) {
+                                mmr.setDataSource(fd.fileDescriptor, 0L, fd.statSize)
+                            } else {
+                                mmr.setDataSource(fd.fileDescriptor)
+                            }
+                            true
+                        }.getOrDefault(false)
+                        if (ok) {
+                            extractFromMmr(mmr, stem, { title }, { title = it },
+                                { artist }, { artist = it },
+                                { albumArtist }, { albumArtist = it },
+                                { album }, { album = it },
+                                { genre }, { genre = it },
+                                { year }, { year = it },
+                                { trackNum }, { trackNum = it },
+                                { discNum }, { discNum = it },
+                                { composer }, { composer = it },
+                                { durSecs }, { durSecs = it },
+                                { art }, { art = it })
+                        }
+                    }
+                } else {
+                    val ok = runCatching {
+                        mmr.setDataSource(context, uri)
+                        true
+                    }.getOrDefault(false)
+                    if (ok) {
+                        extractFromMmr(mmr, stem, { title }, { title = it },
+                            { artist }, { artist = it },
+                            { albumArtist }, { albumArtist = it },
+                            { album }, { album = it },
+                            { genre }, { genre = it },
+                            { year }, { year = it },
+                            { trackNum }, { trackNum = it },
+                            { discNum }, { discNum = it },
+                            { composer }, { composer = it },
+                            { durSecs }, { durSecs = it },
+                            { art }, { art = it })
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                runCatching { mmr.release() }
+            }
+        }
+
+        // If MMR returned nothing via pfd on a cloud URI (e.g. non-seekable fd), try content URI fallback once.
+        if (durSecs <= 0f && artist.isBlank() && albumArtist.isBlank() && art == null && ext !in setOf("mp3", "m4b", "m4a", "mp4")) {
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(context, uri)
+                extractFromMmr(mmr, stem, { title }, { title = it },
+                    { artist }, { artist = it },
+                    { albumArtist }, { albumArtist = it },
+                    { album }, { album = it },
+                    { genre }, { genre = it },
+                    { year }, { year = it },
+                    { trackNum }, { trackNum = it },
+                    { discNum }, { discNum = it },
+                    { composer }, { composer = it },
+                    { durSecs }, { durSecs = it },
+                    { art }, { art = it })
+            } catch (_: Throwable) {
+            } finally {
+                runCatching { mmr.release() }
+            }
+        }
 
         return ScannedFile(
             uri = uri,
@@ -390,6 +451,69 @@ object LibraryScanner {
         )
     }
 
+    @Suppress("LongParameterList")
+    private fun extractFromMmr(
+        mmr: MediaMetadataRetriever,
+        stem: String,
+        getTitle: () -> String, setTitle: (String) -> Unit,
+        getArtist: () -> String, setArtist: (String) -> Unit,
+        getAlbumArtist: () -> String, setAlbumArtist: (String) -> Unit,
+        getAlbum: () -> String, setAlbum: (String) -> Unit,
+        getGenre: () -> String, setGenre: (String) -> Unit,
+        getYear: () -> Int?, setYear: (Int?) -> Unit,
+        getTrackNum: () -> Int?, setTrackNum: (Int?) -> Unit,
+        getDiscNum: () -> Int?, setDiscNum: (Int?) -> Unit,
+        getComposer: () -> String, setComposer: (String) -> Unit,
+        getDurSecs: () -> Float, setDurSecs: (Float) -> Unit,
+        getArt: () -> ByteArray?, setArt: (ByteArray?) -> Unit
+    ) {
+        if (getTitle() == stem) {
+            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()?.takeIf { it.isNotEmpty() }?.let(setTitle)
+        }
+        if (getArtist().isBlank()) {
+            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim()?.takeIf { it.isNotEmpty() }?.let(setArtist)
+        }
+        if (getAlbumArtist().isBlank()) {
+            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)?.trim()?.takeIf { it.isNotEmpty() }?.let(setAlbumArtist)
+        }
+        // Audiobook files (.m4b/.m4a) often store the author/narrator under AUTHOR
+        if (getArtist().isBlank()) {
+            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_AUTHOR)?.trim()?.takeIf { it.isNotEmpty() }?.let(setArtist)
+        }
+        if (getAlbumArtist().isBlank()) {
+            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_AUTHOR)?.trim()?.takeIf { it.isNotEmpty() }?.let(setAlbumArtist)
+        }
+        if (getAlbum().isBlank()) {
+            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim()?.takeIf { it.isNotEmpty() }?.let(setAlbum)
+        }
+        if (getGenre().isBlank()) {
+            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)?.trim()?.takeIf { it.isNotEmpty() }?.let(setGenre)
+        }
+        if (getYear() == null) {
+            val dateStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)
+                ?: mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)
+            dateStr?.trim()?.take(4)?.toIntOrNull()?.let(setYear)
+        }
+        if (getTrackNum() == null) {
+            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
+                ?.substringBefore('/')?.trim()?.toIntOrNull()?.let(setTrackNum)
+        }
+        if (getDiscNum() == null) {
+            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)
+                ?.substringBefore('/')?.trim()?.toIntOrNull()?.let(setDiscNum)
+        }
+        if (getComposer().isBlank()) {
+            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COMPOSER)?.trim()?.takeIf { it.isNotEmpty() }?.let(setComposer)
+        }
+        if (getDurSecs() <= 0f) {
+            val d = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000f
+            if (d > 0f) setDurSecs(d)
+        }
+        if (getArt() == null) {
+            runCatching { mmr.embeddedPicture }.getOrNull()?.let(setArt)
+        }
+    }
+
     private fun buildChapteredBook(
         context: Context,
         rootUriString: String,
@@ -397,7 +521,7 @@ object LibraryScanner {
         folderCoverUri: Uri?
     ): AudioBookEntry {
         val id = fnv1aHex(sf.uri.toString())
-        val cover = resolveCover(context, id, sf.embeddedArt, folderCoverUri)
+        val cover = resolveCover(context, id, sf.embeddedArt, folderCoverUri, sf.uri)
         val total = sf.durSecs
         val tracks = sf.chapters.mapIndexed { idx, ch ->
             val nextStart = sf.chapters.getOrNull(idx + 1)?.startSecs ?: total
@@ -417,6 +541,8 @@ object LibraryScanner {
             )
         }
         val bookTitle = sf.album.ifBlank { sf.fileName.substringBeforeLast('.') }
+        val hasMeta = sf.artist.isNotBlank() || sf.albumArtist.isNotBlank() ||
+            sf.genre.isNotBlank() || cover != null || total > 0f
         return AudioBookEntry(
             id = id,
             title = bookTitle,
@@ -429,7 +555,8 @@ object LibraryScanner {
             tracks = tracks,
             coverPath = cover?.coverPath,
             backdropPath = cover?.backdropPath,
-            dominantRgb = cover?.dominantRgb
+            dominantRgb = cover?.dominantRgb,
+            enriched = hasMeta
         )
     }
 
@@ -443,10 +570,10 @@ object LibraryScanner {
         val sorted = files.sortedWith(compareBy<ScannedFile> { it.trackNum ?: Int.MAX_VALUE }.thenBy { it.fileName.lowercase() })
         val id = fnv1aHex("$rootUriString|$folderPath")
         val firstArt = sorted.firstNotNullOfOrNull { it.embeddedArt }
-        val cover = resolveCover(context, id, firstArt, folderCoverUri)
         val first = sorted.first()
+        val cover = resolveCover(context, id, firstArt, folderCoverUri, first.uri)
         val folderTitle = folderPath.substringAfterLast('/').ifBlank { first.fileName.substringBeforeLast('.') }
-        val bookTitle = first.album.ifBlank { folderTitle }
+        val bookTitle = sorted.firstOrNull { it.album.isNotBlank() }?.album ?: folderTitle
         val author = sorted.firstOrNull { it.artist.isNotBlank() }?.artist ?: ""
         val albumArtist = sorted.firstOrNull { it.albumArtist.isNotBlank() }?.albumArtist ?: author
         val genre = sorted.firstOrNull { it.genre.isNotBlank() }?.genre ?: ""
@@ -467,6 +594,8 @@ object LibraryScanner {
                 composer = sf.composer
             )
         }
+        val hasMeta = author.isNotBlank() || albumArtist.isNotBlank() ||
+            genre.isNotBlank() || cover != null || tracks.any { it.durSecs > 0f }
         return AudioBookEntry(
             id = id,
             title = bookTitle,
@@ -479,7 +608,8 @@ object LibraryScanner {
             tracks = tracks,
             coverPath = cover?.coverPath,
             backdropPath = cover?.backdropPath,
-            dominantRgb = cover?.dominantRgb
+            dominantRgb = cover?.dominantRgb,
+            enriched = hasMeta
         )
     }
 
@@ -487,11 +617,33 @@ object LibraryScanner {
         context: Context,
         bookId: String,
         embedded: ByteArray?,
-        folderCoverUri: Uri?
+        folderCoverUri: Uri?,
+        fallbackDocUri: Uri?
     ): CoverUtils.ProcessedCover? {
-        val bytes = embedded ?: folderCoverUri?.let { readUriBytes(context, it) } ?: return null
+        val bytes = embedded
+            ?: folderCoverUri?.let { readUriBytes(context, it) }
+            ?: fallbackDocUri?.let { readProviderThumbnailBytes(context, it) }
+            ?: return null
         return CoverUtils.saveProcessedCover(context, bookId, bytes)
     }
+
+    /**
+     * Falls back to provider-served thumbnails (e.g. Google Drive cached art) when neither
+     * embedded artwork nor a folder cover file could be read directly.
+     */
+    private fun readProviderThumbnailBytes(context: Context, uri: Uri): ByteArray? = runCatching {
+        if (uri.scheme != "content") return null
+        val bmp = DocumentsContract.getDocumentThumbnail(
+            context.contentResolver,
+            uri,
+            Point(320, 320),
+            null
+        ) ?: return null
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
+        bmp.recycle()
+        out.toByteArray().takeIf { it.isNotEmpty() }
+    }.getOrNull()
 
     private fun readUriBytes(context: Context, uri: Uri): ByteArray? = runCatching {
         context.contentResolver.openInputStream(uri)?.use { input ->

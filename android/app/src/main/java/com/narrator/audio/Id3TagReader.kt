@@ -252,11 +252,46 @@ object Id3TagReader {
         return -1
     }
 
+    fun id3v1GenreName(index: Int): String? = when (index) {
+        0 -> "Blues"
+        1 -> "Classic Rock"
+        2 -> "Country"
+        3 -> "Dance"
+        4 -> "Disco"
+        5 -> "Funk"
+        6 -> "Grunge"
+        7 -> "Hip-Hop"
+        8 -> "Jazz"
+        9 -> "Metal"
+        10 -> "New Age"
+        12 -> "Other"
+        13 -> "Pop"
+        14 -> "R&B"
+        15 -> "Rap"
+        16 -> "Reggae"
+        17 -> "Rock"
+        18 -> "Techno"
+        24 -> "Soundtrack"
+        28 -> "Vocal"
+        32 -> "Classical"
+        33 -> "Instrumental"
+        52 -> "Electronic"
+        57 -> "Comedy"
+        101 -> "Speech"
+        183 -> "Audiobook"
+        186 -> "Podcast"
+        else -> null
+    }
+
     private fun cleanGenre(raw: String?): String? {
         val t = raw?.trim().orEmpty()
         if (t.isEmpty()) return null
+        val onlyNum = Regex("^\\(?(\\d+)\\)?$").matchEntire(t)
+        if (onlyNum != null) {
+            return onlyNum.groupValues[1].toIntOrNull()?.let { id3v1GenreName(it) }
+        }
         // Strip leading "(17)" numeric genre prefix if followed by text, e.g. "(17)Rock"
         val stripped = t.replace(Regex("^\\(\\d+\\)"), "").trim()
-        return stripped.takeIf { it.isNotEmpty() } ?: t.takeIf { !it.matches(Regex("^\\(\\d+\\)$")) }
+        return stripped.takeIf { it.isNotEmpty() } ?: t
     }
 }

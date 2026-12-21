@@ -166,8 +166,12 @@ data class AudioBookEntry(
     val tracks: List<AudioTrack> = emptyList(),
     val coverPath: String? = null,
     val backdropPath: String? = null,
-    val dominantRgb: Triple<Int, Int, Int>? = null
+    val dominantRgb: Triple<Int, Int, Int>? = null,
+    val enriched: Boolean = false
 ) {
+    fun hasMetadata(): Boolean =
+        author.isNotBlank() || albumArtist.isNotBlank() || genre.isNotBlank() ||
+            coverPath != null || tracks.any { it.durSecs > 0f }
     fun effectiveAlbumArtist(): String = when {
         albumArtist.isNotBlank() -> albumArtist
         author.isNotBlank() -> author

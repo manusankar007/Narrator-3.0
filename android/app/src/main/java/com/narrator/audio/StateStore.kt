@@ -198,20 +198,28 @@ object StateStore {
                 val dom = if (domArr != null && domArr.length() == 3) {
                     Triple(domArr.getInt(0), domArr.getInt(1), domArr.getInt(2))
                 } else null
+                val author = e.optString("author", "")
+                val albumArtist = e.optString("albumArtist", "")
+                val genre = e.optString("genre", "")
+                val coverPath = e.optString("coverPath").takeIf { it.isNotEmpty() }
+                val inferredEnriched = author.isNotBlank() || albumArtist.isNotBlank() ||
+                    genre.isNotBlank() || coverPath != null || tracks.any { it.durSecs > 0f }
+                val enriched = if (e.has("enriched")) e.optBoolean("enriched", inferredEnriched) else inferredEnriched
                 out.add(
                     AudioBookEntry(
                         id = e.getString("id"),
                         title = e.getString("title"),
-                        author = e.optString("author", ""),
-                        albumArtist = e.optString("albumArtist", ""),
-                        genre = e.optString("genre", ""),
+                        author = author,
+                        albumArtist = albumArtist,
+                        genre = genre,
                         year = if (e.has("year") && !e.isNull("year")) e.getInt("year") else null,
                         rootUriString = e.optString("rootUriString", ""),
                         folderPath = e.optString("folderPath", ""),
                         tracks = tracks,
-                        coverPath = e.optString("coverPath").takeIf { it.isNotEmpty() },
+                        coverPath = coverPath,
                         backdropPath = e.optString("backdropPath").takeIf { it.isNotEmpty() },
-                        dominantRgb = dom
+                        dominantRgb = dom,
+                        enriched = enriched
                     )
                 )
             }
@@ -232,6 +240,7 @@ object StateStore {
                 if (e.year != null) obj.put("year", e.year)
                 obj.put("rootUriString", e.rootUriString)
                 obj.put("folderPath", e.folderPath)
+                obj.put("enriched", e.enriched)
                 if (e.coverPath != null) obj.put("coverPath", e.coverPath)
                 if (e.backdropPath != null) obj.put("backdropPath", e.backdropPath)
                 if (e.dominantRgb != null) {

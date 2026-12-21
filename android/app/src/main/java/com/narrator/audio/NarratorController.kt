@@ -24,11 +24,16 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 class NarratorController(
     private val context: Context,
@@ -120,6 +125,7 @@ class NarratorController(
             ctrl.addListener(playerListener)
             restoreLastBookIfIdle()
             startPolling()
+            resumeMissingMetadataIfNeeded()
         }, ContextCompat.getMainExecutor(context))
     }
 
@@ -305,7 +311,8 @@ class NarratorController(
                 tracks = updatedTracks,
                 coverPath = newCoverPath,
                 backdropPath = newBackdropPath,
-                dominantRgb = newDominant
+                dominantRgb = newDominant,
+                enriched = true
             )
 
             // Best-effort ID3v2.3 file write for MP3 tracks
@@ -494,7 +501,21 @@ class NarratorController(
         showToast("Removed from library")
     }
 
-    fun rescanLibrary() {
+    /**
+     * Automatically resumes metadata enrichment on launch if previous scan left placeholder
+     * entries (e.g. app was closed mid-scan or Google Drive was temporarily slow/offline).
+     */
+    private fun resumeMissingMetadataIfNeeded() {
+        if (scanning || saved.roots.isEmpty()) return
+        val hasMissing = library.any {
+            it.rootUriString != LibraryScanner.IMPORTED_ROOT && !it.enriched && !it.hasMetadata()
+        }
+        if (hasMissing) {
+            rescanLibrary(onlyMissing = true)
+        }
+    }
+
+    fun rescanLibrary(onlyMissing: Boolean = false) {
         scanJob?.cancel()
         val imported = library.filter { it.rootUriString == LibraryScanner.IMPORTED_ROOT }
         if (saved.roots.isEmpty()) {
@@ -505,67 +526,123 @@ class NarratorController(
             scanProgress = null
             return
         }
-        val previousById = library.associateBy { it.id }
+        val previousByFolder = library
+            .filter { it.rootUriString != LibraryScanner.IMPORTED_ROOT }
+            .groupBy { "${it.rootUriString}|${it.folderPath}" }
         scanning = true
-        scanProgress = "Scanning folders..."
-        showToast("Scanning folders...")
+        scanProgress = if (onlyMissing) "Resuming tag scan..." else "Scanning folders..."
+        if (!onlyMissing) showToast("Scanning folders...")
         val roots = saved.roots
         scanJob = scope.launch {
-            // Phase 1: ultra-fast DocumentsContract folder discovery -> show books immediately!
+            // Phase 1: fast DocumentsContract folder discovery -> show books immediately while
+            // preserving any already-enriched entries (including chaptered .m4b books).
             val folders = withContext(Dispatchers.IO) {
                 LibraryScanner.discoverFolders(context, roots)
             }
-            val placeholders = folders.map { df ->
-                val id = LibraryScanner.fnv1aHex("${df.rootUriString}|${df.folderPath}")
-                LibraryScanner.placeholderEntry(df, previousById[id])
+            if (folders.isEmpty() && imported.isEmpty()) {
+                scanning = false
+                scanProgress = null
+                if (!onlyMissing) {
+                    library.clear()
+                    StateStore.saveLibrary(context, library)
+                    showToast("No audio files found. For cloud apps (Drive, OneDrive, Dropbox), use Add audio files.")
+                }
+                return@launch
+            }
+            if (onlyMissing && folders.isEmpty()) {
+                scanning = false
+                scanProgress = null
+                return@launch
+            }
+            val placeholders = folders.flatMap { df ->
+                LibraryScanner.placeholderEntries(
+                    df,
+                    previousByFolder["${df.rootUriString}|${df.folderPath}"].orEmpty()
+                )
             }
             val merged = (placeholders + imported).distinctBy { it.id }.sortedBy { it.title.lowercase() }
             library.clear()
             library.addAll(merged)
-            StateStore.saveLibrary(context, library)
+            val snap = library.toList()
+            withContext(Dispatchers.IO) { StateStore.saveLibrary(context, snap) }
 
-            if (folders.isEmpty() && imported.isEmpty()) {
+            // Phase 2: enrich metadata, covers & chapters (un-enriched folders first!) with
+            // bounded parallelism so one slow cloud file doesn't stall the entire library.
+            val targets = if (onlyMissing) {
+                folders.filter { df ->
+                    val prev = previousByFolder["${df.rootUriString}|${df.folderPath}"].orEmpty()
+                    prev.isEmpty() || prev.any { !it.enriched && !it.hasMetadata() }
+                }
+            } else {
+                val missingFirst = folders.sortedBy { df ->
+                    val prev = previousByFolder["${df.rootUriString}|${df.folderPath}"].orEmpty()
+                    if (prev.any { it.enriched || it.hasMetadata() }) 1 else 0
+                }
+                missingFirst
+            }
+
+            if (targets.isEmpty()) {
                 scanning = false
                 scanProgress = null
-                showToast("No audio files found. For cloud apps (Drive, OneDrive, Dropbox), use Add audio files.")
                 return@launch
             }
 
-            // Phase 2: enrich metadata, covers & chapters in background and persist incrementally
-            val total = folders.size
-            var done = 0
-            for (df in folders) {
-                scanProgress = "Reading tags ${done + 1}/$total..."
-                val placeholderId = LibraryScanner.fnv1aHex("${df.rootUriString}|${df.folderPath}")
-                val enriched = withContext(Dispatchers.IO) {
-                    LibraryScanner.enrichFolder(context, df)
-                }
-                done++
-                if (enriched.isEmpty()) continue
-                library.removeAll { it.id == placeholderId }
-                for (entry in enriched) {
-                    val existingIdx = library.indexOfFirst { it.id == entry.id }
-                    if (existingIdx >= 0) {
-                        library[existingIdx] = entry
-                    } else {
-                        library.add(entry)
+            val total = targets.size
+            val done = AtomicInteger(0)
+            val semaphore = Semaphore(3)
+            scanProgress = "Reading tags 0/$total..."
+
+            targets.map { df ->
+                async {
+                    val folderKey = "${df.rootUriString}|${df.folderPath}"
+                    val placeholderId = LibraryScanner.fnv1aHex(folderKey)
+                    val prevEntries = previousByFolder[folderKey].orEmpty()
+                    val enriched = semaphore.withPermit {
+                        withContext(Dispatchers.IO) {
+                            LibraryScanner.enrichFolder(context, df)
+                        }
                     }
-                    if (currentEntry?.id == entry.id) {
-                        currentEntry = entry
+                    val count = done.incrementAndGet()
+                    scanProgress = "Reading tags $count/$total..."
+
+                    if (enriched.isNotEmpty()) {
+                        val gotUsefulMeta = enriched.any { it.hasMetadata() }
+                        val hadUsefulMeta = prevEntries.any { it.hasMetadata() }
+                        if (gotUsefulMeta || !hadUsefulMeta) {
+                            library.removeAll { it.id == placeholderId }
+                            for (entry in enriched) {
+                                val existingIdx = library.indexOfFirst { it.id == entry.id }
+                                if (existingIdx >= 0) {
+                                    library[existingIdx] = entry
+                                } else {
+                                    library.add(entry)
+                                }
+                                if (currentEntry?.id == entry.id) {
+                                    currentEntry = entry
+                                }
+                            }
+                        }
+                    }
+                    // Persist incrementally so enriched tags aren't lost if closed mid-scan
+                    if (count % 2 == 0 || count == total) {
+                        val snapNow = library.toList()
+                        withContext(Dispatchers.IO) { StateStore.saveLibrary(context, snapNow) }
                     }
                 }
-                // Persist incrementally so enriched tags aren't lost if the app closes mid-scan
-                if (done % 3 == 0 || done == total) {
-                    StateStore.saveLibrary(context, library)
-                }
-            }
+            }.awaitAll()
+
             val validIds = library.map { it.id }.toSet()
             saved = saved.copy(recent = saved.recent.filter { it in validIds })
             StateStore.saveLibrary(context, library)
             StateStore.saveState(context, saved)
             scanning = false
             scanProgress = null
-            showToast("Found ${library.size} audiobook${if (library.size == 1) "" else "s"}")
+            val stillMissing = library.count { !it.enriched && !it.hasMetadata() }
+            if (stillMissing > 0) {
+                showToast("Found ${library.size} audiobook(s) · $stillMissing couldn't be read from provider")
+            } else {
+                showToast("Found ${library.size} audiobook${if (library.size == 1) "" else "s"}")
+            }
         }
     }
 

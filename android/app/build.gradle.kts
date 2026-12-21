@@ -12,8 +12,8 @@ android {
         applicationId = "com.narrator.audio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.7.7"
+        versionCode = 7
+        versionName = "0.7.8"
     }
 
     compileOptions {

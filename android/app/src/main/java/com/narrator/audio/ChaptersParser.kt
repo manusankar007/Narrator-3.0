@@ -9,29 +9,66 @@ import java.nio.channels.FileChannel
 
 data class ParsedChapter(val startSecs: Float, val title: String)
 
+data class Mp4Info(
+    val title: String? = null,
+    val artist: String? = null,
+    val albumArtist: String? = null,
+    val album: String? = null,
+    val genre: String? = null,
+    val year: Int? = null,
+    val trackNum: Int? = null,
+    val discNum: Int? = null,
+    val composer: String? = null,
+    val durSecs: Float = 0f,
+    val coverBytes: ByteArray? = null,
+    val chapters: List<ParsedChapter> = emptyList()
+)
+
 object ChaptersParser {
+    private const val MAX_COVER_BYTES = 6 * 1024 * 1024
+
     fun readChapters(context: Context, uri: Uri, totalDurSecs: Float): List<ParsedChapter> {
+        return readMp4Info(context, uri, totalDurSecs)?.chapters ?: emptyList()
+    }
+
+    /**
+     * Single-pass MP4/M4B/M4A reader: seeks directly to the `moov` atom (skipping `mdat`
+     * without downloading audio bytes on range-capable cloud providers like Google Drive),
+     * then extracts duration (`mvhd`), iTunes tags/cover (`udta/meta/ilst`), and chapters
+     * (`chpl` or QuickTime chapter track) all from memory.
+     */
+    fun readMp4Info(context: Context, uri: Uri, knownDurSecs: Float = 0f): Mp4Info? {
         return runCatching {
             context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
                 FileInputStream(pfd.fileDescriptor).use { fis ->
                     val channel = fis.channel
-                    val moov = readMoov(channel) ?: return emptyList()
-                    val raw = parseChpl(moov) ?: parseQuickTimeChapters(channel, moov)
-                    if (raw.size <= 1) return emptyList()
-                    val cleaned = raw
-                        .filter { it.startSecs >= 0f && (totalDurSecs <= 0f || it.startSecs < totalDurSecs) }
-                        .sortedBy { it.startSecs }
-                    if (cleaned.size <= 1) emptyList() else cleaned
+                    val moov = readMoov(channel) ?: return null
+                    val mvhdDur = parseMvhdDuration(moov)
+                    val totalDur = if (knownDurSecs > 0f) knownDurSecs else mvhdDur
+                    val tags = parseIlst(moov)
+                    val rawChapters = parseChpl(moov) ?: parseQuickTimeChapters(channel, moov)
+                    val chapters = if (rawChapters.size <= 1) {
+                        emptyList()
+                    } else {
+                        val cleaned = rawChapters
+                            .filter { it.startSecs >= 0f && (totalDur <= 0f || it.startSecs < totalDur) }
+                            .sortedBy { it.startSecs }
+                        if (cleaned.size <= 1) emptyList() else cleaned
+                    }
+                    tags.copy(durSecs = mvhdDur, chapters = chapters)
                 }
-            } ?: emptyList()
-        }.getOrDefault(emptyList())
+            }
+        }.getOrNull()
     }
 
     private fun readMoov(ch: FileChannel): ByteArray? {
-        val len = ch.size()
+        val len = runCatching { ch.size() }.getOrDefault(0L)
+        if (len <= 8L) return null
         var pos = 0L
+        var boxes = 0
         val hdr = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN)
-        while (pos + 8L <= len) {
+        while (pos + 8L <= len && boxes < 64) {
+            boxes++
             hdr.clear()
             ch.position(pos)
             if (readFully(ch, hdr) < 8) return null
@@ -49,7 +86,7 @@ object ChaptersParser {
             } else if (size == 0L) {
                 size = len - pos
             }
-            if (size < head) return null
+            if (size < head || pos + size > len) return null
             if (type.contentEquals("moov".toByteArray(Charsets.US_ASCII))) {
                 val bodySize = size - head
                 if (bodySize <= 0L || bodySize > 64_000_000L) return null
@@ -60,6 +97,95 @@ object ChaptersParser {
             pos += size
         }
         return null
+    }
+
+    private fun parseMvhdDuration(moov: ByteArray): Float {
+        val mvhd = findAtom(moov, 0, moov.size, "mvhd") ?: return 0f
+        if (mvhd.start >= mvhd.end) return 0f
+        val ver = moov[mvhd.start].toInt() and 0xFF
+        val timescale: Long
+        val duration: Long
+        if (ver == 1) {
+            timescale = u32At(moov, mvhd.start + 20) ?: return 0f
+            duration = u64At(moov, mvhd.start + 24) ?: return 0f
+        } else {
+            timescale = u32At(moov, mvhd.start + 12) ?: return 0f
+            duration = u32At(moov, mvhd.start + 16) ?: return 0f
+        }
+        if (timescale <= 0L || duration <= 0L) return 0f
+        return (duration.toDouble() / timescale.toDouble()).toFloat()
+    }
+
+    private fun parseIlst(moov: ByteArray): Mp4Info {
+        val meta = findAtom(moov, 0, moov.size, "udta", "meta")
+            ?: findAtom(moov, 0, moov.size, "meta")
+            ?: return Mp4Info()
+        val ilst = (if (meta.start + 4 <= meta.end) children(moov, meta.start + 4, meta.end).firstOrNull { it.type == "ilst" } else null)
+            ?: children(moov, meta.start, meta.end).firstOrNull { it.type == "ilst" }
+            ?: return Mp4Info()
+
+        var title: String? = null
+        var artist: String? = null
+        var albumArtist: String? = null
+        var album: String? = null
+        var genre: String? = null
+        var year: Int? = null
+        var trackNum: Int? = null
+        var discNum: Int? = null
+        var composer: String? = null
+        var coverBytes: ByteArray? = null
+
+        for (item in children(moov, ilst.start, ilst.end)) {
+            val data = children(moov, item.start, item.end).firstOrNull { it.type == "data" } ?: continue
+            if (data.start + 8 > data.end) continue
+            val typeInd = u32At(moov, data.start)?.toInt() ?: continue
+            val pStart = data.start + 8
+            val pLen = data.end - pStart
+            if (pLen <= 0) continue
+
+            when (item.type) {
+                "\u00a9nam" -> if (title == null) title = decodeIlstText(moov, pStart, pLen, typeInd)
+                "\u00a9ART" -> if (artist == null) artist = decodeIlstText(moov, pStart, pLen, typeInd)
+                "aART" -> if (albumArtist == null) albumArtist = decodeIlstText(moov, pStart, pLen, typeInd)
+                "\u00a9alb" -> if (album == null) album = decodeIlstText(moov, pStart, pLen, typeInd)
+                "\u00a9gen" -> if (genre == null) genre = decodeIlstText(moov, pStart, pLen, typeInd)
+                "gnre" -> if (genre == null && pLen >= 2) {
+                    val idx = (((moov[pStart].toInt() and 0xFF) shl 8) or (moov[pStart + 1].toInt() and 0xFF)) - 1
+                    genre = Id3TagReader.id3v1GenreName(idx)
+                }
+                "\u00a9day" -> if (year == null) year = decodeIlstText(moov, pStart, pLen, typeInd)?.take(4)?.toIntOrNull()
+                "trkn" -> if (trackNum == null && pLen >= 4) {
+                    val n = ((moov[pStart + 2].toInt() and 0xFF) shl 8) or (moov[pStart + 3].toInt() and 0xFF)
+                    if (n > 0) trackNum = n
+                }
+                "disk" -> if (discNum == null && pLen >= 4) {
+                    val n = ((moov[pStart + 2].toInt() and 0xFF) shl 8) or (moov[pStart + 3].toInt() and 0xFF)
+                    if (n > 0) discNum = n
+                }
+                "\u00a9wrt" -> if (composer == null) composer = decodeIlstText(moov, pStart, pLen, typeInd)
+                "covr" -> if (coverBytes == null && pLen in 1..MAX_COVER_BYTES) {
+                    coverBytes = moov.copyOfRange(pStart, data.end)
+                }
+            }
+        }
+
+        return Mp4Info(
+            title = title,
+            artist = artist,
+            albumArtist = albumArtist,
+            album = album,
+            genre = genre,
+            year = year,
+            trackNum = trackNum,
+            discNum = discNum,
+            composer = composer,
+            coverBytes = coverBytes
+        )
+    }
+
+    private fun decodeIlstText(buf: ByteArray, start: Int, len: Int, typeInd: Int): String? {
+        val cs = if (typeInd == 2) Charsets.UTF_16BE else Charsets.UTF_8
+        return String(buf, start, len, cs).substringBefore('\u0000').trim().takeIf { it.isNotEmpty() }
     }
 
     private fun readFully(ch: FileChannel, dst: ByteBuffer): Int {
@@ -96,7 +222,7 @@ object ChaptersParser {
         var i = from
         while (i + 8 <= to) {
             val sz = u32At(buf, i) ?: break
-            val type = String(buf, i + 4, 4, Charsets.US_ASCII)
+            val type = String(buf, i + 4, 4, Charsets.ISO_8859_1)
             val head: Int
             val size: Long
             when (sz) {
