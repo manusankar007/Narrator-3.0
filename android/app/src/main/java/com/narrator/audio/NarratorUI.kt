@@ -612,6 +612,7 @@ private fun AlbumsTabView(
                 BookGridCard(
                     book = book,
                     isCurrent = ctl.currentEntry?.id == book.id,
+                    isLoadingMeta = ctl.scanning && !book.enriched && !book.hasMetadata(),
                     progress = bookProgress(book, ctl.saved.books[book.id]),
                     preset = preset,
                     accent = accent,
@@ -683,6 +684,7 @@ private fun RecentMiniCard(
 private fun BookGridCard(
     book: AudioBookEntry,
     isCurrent: Boolean,
+    isLoadingMeta: Boolean = false,
     progress: Float,
     preset: ThemePreset,
     accent: Color,
@@ -766,7 +768,7 @@ private fun BookGridCard(
                         color = preset.textColor
                     )
                     Text(
-                        book.effectiveAlbumArtist(),
+                        if (isLoadingMeta) "Loading metadata…" else book.effectiveAlbumArtist(),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall,
@@ -1172,7 +1174,11 @@ private fun AlbumDetailView(
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    book.effectiveAlbumArtist(),
+                                    if (ctl.scanning && !book.enriched && !book.hasMetadata()) {
+                                        "Loading metadata…"
+                                    } else {
+                                        book.effectiveAlbumArtist()
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = preset.secondaryColor,
                                     maxLines = 1,

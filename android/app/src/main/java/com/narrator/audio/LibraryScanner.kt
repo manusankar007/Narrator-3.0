@@ -182,14 +182,95 @@ object LibraryScanner {
         )
     }
 
+    private const val GOOGLE_DRIVE_AUTHORITY = "com.google.android.apps.docs.storage"
+
+    private fun isCloudUri(uri: Uri): Boolean {
+        val auth = uri.authority?.lowercase() ?: return false
+        return auth == GOOGLE_DRIVE_AUTHORITY ||
+            auth.contains("onedrive") ||
+            auth.contains("dropbox") ||
+            auth.contains("box.android") ||
+            auth.contains("nextcloud") ||
+            auth.contains("owncloud") ||
+            auth.contains("drive") ||
+            auth.contains("cloud")
+    }
+
     /**
      * Phase 2 (enrichment): reads full tags, cover art, and M4B/M4A chapters for one folder.
+     * For multi-track folders, invokes [onPreview] immediately after reading the first track so
+     * the album card displays title, artist, genre, year, and cover art without waiting for
+     * every chapter file to be scanned.
      */
-    fun enrichFolder(context: Context, df: DiscoveredFolder): List<AudioBookEntry> {
+    fun enrichFolder(
+        context: Context,
+        df: DiscoveredFolder,
+        onPreview: ((AudioBookEntry) -> Unit)? = null
+    ): List<AudioBookEntry> {
         val hasFolderCover = df.folderCoverUri != null
-        val scanned = df.files.map { f ->
-            inspectUri(context, f.uri, f.fileName, df.folderPath, hasFolderCover)
+        val firstFile = df.files.firstOrNull() ?: return emptyList()
+        val firstScanned = inspectUri(context, firstFile.uri, firstFile.fileName, df.folderPath, hasFolderCover)
+
+        if (onPreview != null && df.files.size > 1 && firstScanned.chapters.size <= 1) {
+            val previewId = fnv1aHex("${df.rootUriString}|${df.folderPath}")
+            val previewCover = resolveCover(context, previewId, firstScanned.embeddedArt, df.folderCoverUri, firstFile.uri)
+            val folderTitle = df.folderPath.substringAfterLast('/').ifBlank { firstFile.fileName.substringBeforeLast('.') }
+            val hasMeta = firstScanned.artist.isNotBlank() || firstScanned.albumArtist.isNotBlank() ||
+                firstScanned.genre.isNotBlank() || previewCover != null || firstScanned.durSecs > 0f
+            if (hasMeta) {
+                val previewTracks = df.files.mapIndexed { idx, f ->
+                    if (idx == 0) {
+                        AudioTrack(
+                            uriString = firstScanned.uri.toString(),
+                            title = firstScanned.title,
+                            artist = firstScanned.artist,
+                            genre = firstScanned.genre,
+                            durSecs = firstScanned.durSecs,
+                            startSecs = 0f,
+                            folderPath = firstScanned.folderPath,
+                            fileName = firstScanned.fileName,
+                            trackNum = firstScanned.trackNum,
+                            discNum = firstScanned.discNum,
+                            composer = firstScanned.composer
+                        )
+                    } else {
+                        AudioTrack(
+                            uriString = f.uri.toString(),
+                            title = f.fileName.substringBeforeLast('.'),
+                            folderPath = df.folderPath,
+                            fileName = f.fileName
+                        )
+                    }
+                }
+                onPreview(
+                    AudioBookEntry(
+                        id = previewId,
+                        title = firstScanned.album.ifBlank { folderTitle },
+                        author = firstScanned.artist,
+                        albumArtist = firstScanned.albumArtist.ifBlank { firstScanned.artist },
+                        genre = firstScanned.genre,
+                        year = firstScanned.year,
+                        rootUriString = df.rootUriString,
+                        folderPath = df.folderPath,
+                        tracks = previewTracks,
+                        coverPath = previewCover?.coverPath,
+                        backdropPath = previewCover?.backdropPath,
+                        dominantRgb = previewCover?.dominantRgb,
+                        enriched = true
+                    )
+                )
+            }
         }
+
+        val scanned = if (df.files.size == 1) {
+            listOf(firstScanned)
+        } else {
+            val rest = df.files.drop(1).map { f ->
+                inspectUri(context, f.uri, f.fileName, df.folderPath, hasFolderCover)
+            }
+            listOf(firstScanned) + rest
+        }
+
         val entries = mutableListOf<AudioBookEntry>()
         val nonChaptered = mutableListOf<ScannedFile>()
         for (sf in scanned) {
@@ -350,12 +431,20 @@ object LibraryScanner {
         }
 
         // Only invoke MediaMetadataRetriever when duration, essential tags, or cover art are still missing.
+        // On remote cloud MP3s (e.g. Google Drive) where ID3v2 already gave us core tags & art, skip MMR
+        // so we don't trigger slow random-seek downloads on every chapter just for durSecs; ExoPlayer
+        // computes exact duration lazily when playback starts.
         // Keep the ParcelFileDescriptor OPEN until after extractMetadata() & embeddedPicture finish!
-        // Closing it early breaks proxy file descriptors used by Google Drive, OneDrive, and Dropbox.
-        val needMmr = durSecs <= 0f ||
-            (artist.isBlank() && albumArtist.isBlank()) ||
-            album.isBlank() ||
-            (art == null && !hasFolderCover)
+        val isCloud = isCloudUri(uri)
+        val hasCoreTags = (artist.isNotBlank() || albumArtist.isNotBlank()) && album.isNotBlank()
+        val needMmr = if (isCloud && ext == "mp3" && hasCoreTags && (art != null || hasFolderCover)) {
+            false
+        } else {
+            durSecs <= 0f ||
+                (artist.isBlank() && albumArtist.isBlank()) ||
+                album.isBlank() ||
+                (art == null && !hasFolderCover)
+        }
 
         if (needMmr) {
             val mmr = MediaMetadataRetriever()
@@ -633,6 +722,8 @@ object LibraryScanner {
      */
     private fun readProviderThumbnailBytes(context: Context, uri: Uri): ByteArray? = runCatching {
         if (uri.scheme != "content") return null
+        // Google Drive's SAF provider does not expose audio cover thumbnails and throws FileNotFoundException.
+        if (uri.authority == GOOGLE_DRIVE_AUTHORITY) return null
         val bmp = DocumentsContract.getDocumentThumbnail(
             context.contentResolver,
             uri,

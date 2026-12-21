@@ -42,11 +42,18 @@ object ChaptersParser {
             context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
                 FileInputStream(pfd.fileDescriptor).use { fis ->
                     val channel = fis.channel
-                    val moov = readMoov(channel) ?: return null
+                    val moov = readMoov(channel, pfd.statSize) ?: return null
                     val mvhdDur = parseMvhdDuration(moov)
                     val totalDur = if (knownDurSecs > 0f) knownDurSecs else mvhdDur
                     val tags = parseIlst(moov)
-                    val rawChapters = parseChpl(moov) ?: parseQuickTimeChapters(channel, moov)
+                    // Match desktop behavior: only accept Nero `chpl` if it has > 1 chapter;
+                    // otherwise fall through to QuickTime text/subtitle chapter tracks.
+                    val chplChapters = parseChpl(moov)
+                    val rawChapters = if (chplChapters != null && chplChapters.size > 1) {
+                        chplChapters
+                    } else {
+                        parseQuickTimeChapters(channel, moov)
+                    }
                     val chapters = if (rawChapters.size <= 1) {
                         emptyList()
                     } else {
@@ -61,13 +68,17 @@ object ChaptersParser {
         }.getOrNull()
     }
 
-    private fun readMoov(ch: FileChannel): ByteArray? {
-        val len = runCatching { ch.size() }.getOrDefault(0L)
-        if (len <= 8L) return null
+    private fun readMoov(ch: FileChannel, statSize: Long = -1L): ByteArray? {
+        val chLen = runCatching { ch.size() }.getOrDefault(0L)
+        val len = when {
+            chLen > 8L -> chLen
+            statSize > 8L -> statSize
+            else -> Long.MAX_VALUE
+        }
         var pos = 0L
         var boxes = 0
         val hdr = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN)
-        while (pos + 8L <= len && boxes < 64) {
+        while (pos + 8L <= len && boxes < 128) {
             boxes++
             hdr.clear()
             ch.position(pos)
@@ -84,12 +95,13 @@ object ChaptersParser {
                 size = ext.long
                 head = 16L
             } else if (size == 0L) {
+                if (len == Long.MAX_VALUE) return null
                 size = len - pos
             }
-            if (size < head || pos + size > len) return null
+            if (size < head || (len != Long.MAX_VALUE && pos + size > len)) return null
             if (type.contentEquals("moov".toByteArray(Charsets.US_ASCII))) {
                 val bodySize = size - head
-                if (bodySize <= 0L || bodySize > 64_000_000L) return null
+                if (bodySize <= 0L || bodySize > 128_000_000L) return null
                 val buf = ByteBuffer.allocate(bodySize.toInt())
                 if (readFully(ch, buf) < bodySize.toInt()) return null
                 return buf.array()
@@ -302,11 +314,34 @@ object ChaptersParser {
 
     private fun parseQuickTimeChapters(ch: FileChannel, moov: ByteArray): List<ParsedChapter> {
         val traks = children(moov, 0, moov.size).filter { it.type == "trak" }
+        // Prefer tracks explicitly referenced by `tref/chap` from another track (e.g. the audio track).
+        val chapIds = mutableSetOf<Long>()
         for (trak in traks) {
+            val chap = findAtom(moov, trak.start, trak.end, "tref", "chap") ?: continue
+            var p = chap.start
+            while (p + 4 <= chap.end) {
+                u32At(moov, p)?.let { chapIds.add(it) }
+                p += 4
+            }
+        }
+        val ordered = if (chapIds.isNotEmpty()) {
+            val (preferred, rest) = traks.partition { trakId(moov, it) in chapIds }
+            preferred + rest
+        } else {
+            traks
+        }
+        for (trak in ordered) {
             val parsed = parseQtTrack(ch, moov, trak)
-            if (!parsed.isNullOrEmpty()) return parsed
+            if (parsed != null && parsed.size > 1) return parsed
         }
         return emptyList()
+    }
+
+    private fun trakId(moov: ByteArray, trak: Atom): Long? {
+        val tkhd = findAtom(moov, trak.start, trak.end, "tkhd") ?: return null
+        if (tkhd.start >= tkhd.end) return null
+        val ver = moov[tkhd.start].toInt() and 0xFF
+        return if (ver == 1) u32At(moov, tkhd.start + 20) else u32At(moov, tkhd.start + 12)
     }
 
     private fun parseQtTrack(ch: FileChannel, moov: ByteArray, trak: Atom): List<ParsedChapter>? {
@@ -323,6 +358,7 @@ object ChaptersParser {
 
         val stbl = findAtom(moov, trak.start, trak.end, "mdia", "minf", "stbl") ?: return null
         val stts = findAtom(moov, stbl.start, stbl.end, "stts") ?: return null
+        if (stts.start + 8 > stts.end) return null
         val sttsCount = u32At(moov, stts.start + 4)?.toInt() ?: return null
         val starts = mutableListOf<Long>()
         var acc = 0L
@@ -337,6 +373,7 @@ object ChaptersParser {
         }
 
         val stsz = findAtom(moov, stbl.start, stbl.end, "stsz") ?: return null
+        if (stsz.start + 12 > stsz.end) return null
         val fixed = u32At(moov, stsz.start + 4) ?: return null
         val count = u32At(moov, stsz.start + 8)?.toInt() ?: return null
         if (count > 5000) return null
@@ -351,10 +388,12 @@ object ChaptersParser {
         val co64 = findAtom(moov, stbl.start, stbl.end, "co64")
         val chunkOffsets: LongArray = when {
             stco != null -> {
+                if (stco.start + 8 > stco.end) return null
                 val c = u32At(moov, stco.start + 4)?.toInt() ?: return null
                 LongArray(c) { i -> u32At(moov, stco.start + 8 + 4 * i) ?: return null }
             }
             co64 != null -> {
+                if (co64.start + 8 > co64.end) return null
                 val c = u32At(moov, co64.start + 4)?.toInt() ?: return null
                 LongArray(c) { i -> u64At(moov, co64.start + 8 + 8 * i) ?: return null }
             }
@@ -362,6 +401,7 @@ object ChaptersParser {
         }
 
         val stsc = findAtom(moov, stbl.start, stbl.end, "stsc") ?: return null
+        if (stsc.start + 8 > stsc.end) return null
         val stscCount = u32At(moov, stsc.start + 4)?.toInt() ?: return null
         val stscEntries = Array(stscCount) { k ->
             val firstChunk = (u32At(moov, stsc.start + 8 + 12 * k) ?: return null).toInt()
@@ -385,23 +425,29 @@ object ChaptersParser {
                 si++
             }
         }
-        if (si < count) return null
 
-        val n = minOf(starts.size, count)
+        val n = minOf(starts.size, si)
         val out = mutableListOf<ParsedChapter>()
         for (i in 0 until n) {
             val sz = sizes[i]
-            if (sz < 2) continue
-            val buf = ByteBuffer.allocate(sz)
-            ch.position(sampleOffsets[i])
-            if (readFully(ch, buf) < sz) return null
-            val bytes = buf.array()
-            val txtLen = ((bytes[0].toInt() and 0xFF) shl 8) or (bytes[1].toInt() and 0xFF)
-            val safeLen = txtLen.coerceAtMost(sz - 2)
-            val title = String(bytes, 2, safeLen, Charsets.UTF_8).trim()
-            if (title.isNotEmpty()) {
-                out.add(ParsedChapter((starts[i].toDouble() / ts).toFloat(), title))
+            val title = if (sz < 2) {
+                ""
+            } else {
+                val buf = ByteBuffer.allocate(sz)
+                ch.position(sampleOffsets[i])
+                if (readFully(ch, buf) < sz) break
+                val bytes = buf.array()
+                val txtLen = ((bytes[0].toInt() and 0xFF) shl 8) or (bytes[1].toInt() and 0xFF)
+                val safeLen = txtLen.coerceIn(0, sz - 2)
+                if (safeLen >= 2 && bytes[2] == 0xFE.toByte() && bytes[3] == 0xFF.toByte()) {
+                    String(bytes, 4, safeLen - 2, Charsets.UTF_16BE).trim()
+                } else if (safeLen >= 2 && bytes[2] == 0xFF.toByte() && bytes[3] == 0xFE.toByte()) {
+                    String(bytes, 4, safeLen - 2, Charsets.UTF_16LE).trim()
+                } else {
+                    String(bytes, 2, safeLen, Charsets.UTF_8).trim()
+                }
             }
+            out.add(ParsedChapter((starts[i].toDouble() / ts).toFloat(), title.ifBlank { "Chapter ${i + 1}" }))
         }
         return out.takeIf { it.isNotEmpty() }
     }

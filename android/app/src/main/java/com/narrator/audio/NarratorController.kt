@@ -599,7 +599,14 @@ class NarratorController(
                     val prevEntries = previousByFolder[folderKey].orEmpty()
                     val enriched = semaphore.withPermit {
                         withContext(Dispatchers.IO) {
-                            LibraryScanner.enrichFolder(context, df)
+                            LibraryScanner.enrichFolder(context, df) { preview ->
+                                scope.launch {
+                                    val idx = library.indexOfFirst { it.id == preview.id }
+                                    if (idx >= 0) {
+                                        library[idx] = preview
+                                    }
+                                }
+                            }
                         }
                     }
                     val count = done.incrementAndGet()
