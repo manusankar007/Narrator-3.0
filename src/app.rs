@@ -1145,49 +1145,98 @@ impl Narrator {
             if asc { ka.cmp(&kb) } else { kb.cmp(&ka) }
         });
 
-        let left_w = 270.0_f32.min(area.width() * 0.36);
+        enum FolderRow {
+            Header(String),
+            Dir(PathBuf),
+            File(PathBuf),
+        }
+
+        let left_w = 264.0_f32.min(area.width() * 0.34);
         let left_rect = rect(area.min.x, area.min.y, left_w, area.height());
         let right_rect = rect(
             area.min.x + left_w + MARGIN,
             area.min.y,
-            (area.width() - left_w - MARGIN).max(160.0),
+            (area.width() - left_w - MARGIN).max(180.0),
             area.height(),
         );
         let (mut go_dir, mut go_root, mut play, mut flip, mut reveal) = (None, None, None, false, false);
         let acc = accent_color(self.accent());
+        let on_acc = contrast_text(acc);
         let playing = self.s.engine.path.clone();
 
+        // Build clickable breadcrumb segments relative to the active root.
+        let mut crumbs: Vec<(String, PathBuf)> = vec![(name_of(&root), root.clone())];
+        if let Ok(rel) = cur.strip_prefix(&root) {
+            let mut acc_path = root.clone();
+            for comp in rel.components() {
+                acc_path.push(comp.as_os_str());
+                crumbs.push((comp.as_os_str().to_string_lossy().to_string(), acc_path.clone()));
+            }
+        }
+
         Panel::new("folders-l", left_rect).corner(Corner::Radius(20.0)).padding(14.0).show(ctx, |ui| {
-            ui.strong("Folders");
-            if self.s.saved.roots.len() > 1 {
-                for (i, r) in self.s.saved.roots.iter().enumerate() {
-                    let label = name_of(r);
-                    let b = if i == self.folder_root { Button::new(&label).prominent() } else { Button::new(&label) };
-                    if ui.add(b).clicked {
-                        go_root = Some(i);
-                    }
+            let w = ui.available_width();
+            ui.horizontal(|ui| {
+                ui.strong("Folders");
+                let count_label = if self.s.saved.roots.len() == 1 {
+                    "1 root".to_string()
+                } else {
+                    format!("{} roots", self.s.saved.roots.len())
+                };
+                ui.caption(&count_label);
+            });
+            ui.space(6.0);
+
+            for (i, r_path) in self.s.saved.roots.iter().enumerate() {
+                let is_active = i == self.folder_root;
+                let resp = ui.allocate_response(vec2(w, 34.0), Sense::Click);
+                let label = name_of(r_path);
+                let t = ellipsize(ui, &label, &TextStyle::new(13.0).weight(Weight::Medium), (w - 42.0).max(24.0));
+                let (tc, sc) = (ui.surface.text_color(), ui.surface.secondary_color());
+                let mut pt = ui.painter();
+                if is_active {
+                    pt.fill(resp.rect, Corner::Radius(10.0), acc);
+                } else if resp.hovered {
+                    pt.fill(resp.rect, Corner::Radius(10.0), tc.alpha(0.08));
+                } else {
+                    pt.fill(resp.rect, Corner::Radius(10.0), tc.alpha(0.035));
+                }
+                pt.icon(
+                    vec2(resp.rect.min.x + 17.0, resp.rect.center().y),
+                    15.0,
+                    Icon::Folder,
+                    if is_active { on_acc } else { sc },
+                );
+                pt.text(
+                    vec2(resp.rect.min.x + 34.0, resp.rect.center().y - t.size.y / 2.0),
+                    &t,
+                    if is_active { on_acc } else { tc },
+                );
+                if resp.clicked {
+                    go_root = Some(i);
                 }
             }
-            ui.horizontal(|ui| {
-                if cur != root && ui.button("Up").clicked() {
-                    go_dir = cur.parent().map(Path::to_path_buf);
-                }
-                let rel = cur.strip_prefix(&root).map(|p| p.display().to_string()).unwrap_or_default();
-                ui.caption(if rel.is_empty() { "(library folder)" } else { &rel });
-            });
-            ui.search_field(&mut self.folder_filter, "Filter");
-            let w = ui.available_width();
-            ScrollArea::new().insets(0.0, 0.0).show_rows(ui, 36.0, dirs.len(), |ui, range| {
+
+            ui.space(10.0);
+            ui.search_field(&mut self.folder_filter, "Filter folders & files");
+            ui.space(8.0);
+
+            ui.caption(if dirs.is_empty() { "No subfolders" } else { "Subfolders" });
+            ui.space(2.0);
+            let list_w = ui.available_width();
+            ScrollArea::new().insets(0.0, 0.0).show_rows(ui, 34.0, dirs.len(), |ui, range| {
                 for p in &dirs[range] {
-                    let r = ui.allocate_response(vec2(w, 36.0), Sense::Click);
-                    let t = ellipsize(ui, &name_of(p), &TextStyle::new(13.5), w - 44.0);
+                    let r = ui.allocate_response(vec2(list_w, 34.0), Sense::Click);
+                    let t = ellipsize(ui, &name_of(p), &TextStyle::new(13.0), (list_w - 54.0).max(24.0));
+                    let chev = ui.layout_text("›", &TextStyle::new(15.0));
                     let (tc, sc) = (ui.surface.text_color(), ui.surface.secondary_color());
                     let mut pt = ui.painter();
                     if r.hovered {
                         pt.fill(r.rect, Corner::Radius(10.0), tc.alpha(0.07));
                     }
-                    pt.icon(vec2(r.rect.min.x + 18.0, r.rect.center().y), 17.0, Icon::Folder, sc);
-                    pt.text(vec2(r.rect.min.x + 36.0, r.rect.center().y - t.size.y / 2.0), &t, tc);
+                    pt.icon(vec2(r.rect.min.x + 15.0, r.rect.center().y), 15.0, Icon::Folder, sc);
+                    pt.text(vec2(r.rect.min.x + 32.0, r.rect.center().y - t.size.y / 2.0), &t, tc);
+                    pt.text(vec2(r.rect.max.x - chev.size.x - 10.0, r.rect.center().y - chev.size.y / 2.0), &chev, sc.alpha(0.7));
                     if r.clicked {
                         go_dir = Some(p.clone());
                     }
@@ -1195,43 +1244,197 @@ impl Narrator {
             });
         });
 
+        let mut rows: Vec<FolderRow> = Vec::with_capacity(dirs.len() + files.len() + 2);
+        if !dirs.is_empty() {
+            rows.push(FolderRow::Header(format!("{} folder{}", dirs.len(), if dirs.len() == 1 { "" } else { "s" })));
+            for p in &dirs {
+                rows.push(FolderRow::Dir(p.clone()));
+            }
+        }
+        if !files.is_empty() {
+            rows.push(FolderRow::Header(format!("{} file{}", files.len(), if files.len() == 1 { "" } else { "s" })));
+            for p in &files {
+                rows.push(FolderRow::File(p.clone()));
+            }
+        }
+
         Panel::new("folders-r", right_rect).corner(Corner::Radius(20.0)).padding(14.0).show(ctx, |ui| {
+            let full_w = ui.available_width();
+            let controls_w = 136.0;
+            let up_w = if cur != root { 54.0 } else { 0.0 };
+            let crumb_max_w = (full_w - controls_w - up_w - 8.0).max(80.0);
+
             ui.horizontal(|ui| {
-                ui.strong(&format!("{} file(s)", files.len()));
-                if ui.button(if asc { "A-Z" } else { "Z-A" }).clicked() {
+                let mut used_w = 0.0_f32;
+                if cur != root {
+                    if ui.button("Up").clicked() {
+                        go_dir = cur.parent().map(Path::to_path_buf);
+                    }
+                    used_w += up_w;
+                }
+
+                // Interactive breadcrumb trail constrained to available header width.
+                let mut crumb_used = 0.0_f32;
+                let n = crumbs.len();
+                let show_start = if n > 3 { n - 3 } else { 0 };
+                let per_crumb_max = (crumb_max_w / (n - show_start).max(1) as f32).max(64.0);
+                if show_start > 0 {
+                    let dots = ui.allocate_response(vec2(22.0, 28.0), Sense::Click);
+                    let dt = ui.layout_text("…", &TextStyle::new(13.0));
+                    let sc = ui.surface.secondary_color();
+                    ui.painter().text(
+                        vec2(dots.rect.center().x - dt.size.x / 2.0, dots.rect.center().y - dt.size.y / 2.0),
+                        &dt,
+                        sc,
+                    );
+                    if dots.clicked {
+                        go_dir = Some(crumbs[show_start - 1].1.clone());
+                    }
+                    crumb_used += 22.0;
+                }
+                for (idx, (label, path)) in crumbs.iter().enumerate().skip(show_start) {
+                    if crumb_used >= crumb_max_w - 20.0 && idx != n - 1 {
+                        continue;
+                    }
+                    if idx > show_start || show_start > 0 {
+                        let sep = ui.layout_text("›", &TextStyle::new(13.0));
+                        let sr = ui.allocate_response(vec2(sep.size.x + 8.0, 28.0), Sense::Hover);
+                        let sc = ui.surface.secondary_color().alpha(0.65);
+                        ui.painter().text(
+                            vec2(sr.rect.center().x - sep.size.x / 2.0, sr.rect.center().y - sep.size.y / 2.0),
+                            &sep,
+                            sc,
+                        );
+                        crumb_used += sr.rect.width();
+                    }
+                    let is_last = idx == n - 1;
+                    let remain = (crumb_max_w - crumb_used).max(48.0).min(if is_last { crumb_max_w - crumb_used + 4.0 } else { per_crumb_max });
+                    let style = if is_last { TextStyle::new(13.5).weight(Weight::Semibold) } else { TextStyle::new(13.0) };
+                    let shaped = ellipsize(ui, label, &style, remain.max(36.0));
+                    let rw = (shaped.size.x + 12.0).min(remain.max(40.0));
+                    let cr = ui.allocate_response(vec2(rw, 28.0), Sense::Click);
+                    let (tc, sc) = (ui.surface.text_color(), ui.surface.secondary_color());
+                    let mut pt = ui.painter();
+                    if !is_last && cr.hovered {
+                        pt.fill(cr.rect, Corner::Radius(8.0), tc.alpha(0.08));
+                    }
+                    pt.text(
+                        vec2(cr.rect.min.x + 6.0, cr.rect.center().y - shaped.size.y / 2.0),
+                        &shaped,
+                        if is_last { tc } else { sc },
+                    );
+                    if !is_last && cr.clicked {
+                        go_dir = Some(path.clone());
+                    }
+                    crumb_used += rw;
+                }
+                used_w += crumb_used;
+
+                let spacer = (full_w - used_w - controls_w).max(4.0);
+                ui.allocate_response(vec2(spacer, 1.0), Sense::Hover);
+                if ui.button(if asc { "A–Z" } else { "Z–A" }).clicked() {
                     flip = true;
                 }
-                if ui.button("Show in file manager").clicked() {
+                if ui.button("Open").clicked() {
                     reveal = true;
                 }
             });
-            if files.is_empty() {
-                ui.secondary("No audio files in this folder.");
+
+            ui.space(6.0);
+            if rows.is_empty() {
+                ui.space(18.0);
+                ui.secondary(if q.is_empty() {
+                    "This folder has no subfolders or audio files."
+                } else {
+                    "No folders or audio files match your filter."
+                });
+            } else {
+                let w = ui.available_width();
+                ScrollArea::new().insets(0.0, 0.0).show_rows(ui, 40.0, rows.len(), |ui, range| {
+                    for row in &rows[range] {
+                        let (tc, sc) = (ui.surface.text_color(), ui.surface.secondary_color());
+                        match row {
+                            FolderRow::Header(label) => {
+                                let r = ui.allocate_response(vec2(w, 40.0), Sense::Hover);
+                                let ht = ui.layout_text(label, &TextStyle::new(11.5).weight(Weight::Semibold));
+                                ui.painter().text(
+                                    vec2(r.rect.min.x + 8.0, r.rect.max.y - ht.size.y - 6.0),
+                                    &ht,
+                                    sc,
+                                );
+                            }
+                            FolderRow::Dir(p) => {
+                                let r = ui.allocate_response(vec2(w, 40.0), Sense::Click);
+                                let t = ellipsize(ui, &name_of(p), &TextStyle::new(13.5).weight(Weight::Medium), (w - 66.0).max(24.0));
+                                let chev = ui.layout_text("›", &TextStyle::new(16.0));
+                                let mut pt = ui.painter();
+                                if r.hovered {
+                                    pt.fill(r.rect, Corner::Radius(10.0), tc.alpha(0.07));
+                                }
+                                pt.icon(vec2(r.rect.min.x + 20.0, r.rect.center().y), 17.0, Icon::Folder, acc.alpha(0.85));
+                                pt.text(vec2(r.rect.min.x + 40.0, r.rect.center().y - t.size.y / 2.0), &t, tc);
+                                pt.text(vec2(r.rect.max.x - chev.size.x - 12.0, r.rect.center().y - chev.size.y / 2.0), &chev, sc.alpha(0.75));
+                                if r.clicked {
+                                    go_dir = Some(p.clone());
+                                }
+                            }
+                            FolderRow::File(p) => {
+                                let r = ui.allocate_response(vec2(w, 40.0), Sense::Click);
+                                let is_cur = playing.as_deref() == Some(p.as_path());
+                                let ext = p
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .map(|e| e.to_ascii_uppercase())
+                                    .unwrap_or_default();
+                                let badge_w = if ext.is_empty() { 0.0 } else { 44.0 };
+                                let t = ellipsize(ui, &name_of(p), &TextStyle::new(13.5), (w - 48.0 - badge_w).max(24.0));
+                                let bt = (!ext.is_empty()).then(|| ui.layout_text(&ext, &TextStyle::new(10.0).weight(Weight::Semibold)));
+                                let mut pt = ui.painter();
+                                if is_cur {
+                                    pt.fill(r.rect, Corner::Radius(10.0), acc.alpha(0.18));
+                                    pt.fill(rect(r.rect.min.x + 2.0, r.rect.min.y + 8.0, 3.0, r.rect.height() - 16.0), Corner::Radius(1.5), acc);
+                                } else if r.hovered {
+                                    pt.fill(r.rect, Corner::Radius(10.0), tc.alpha(0.065));
+                                }
+                                pt.icon(
+                                    vec2(r.rect.min.x + 20.0, r.rect.center().y),
+                                    15.0,
+                                    if is_cur { Icon::Play } else { Icon::Music },
+                                    if is_cur { acc } else { sc },
+                                );
+                                pt.text(
+                                    vec2(r.rect.min.x + 40.0, r.rect.center().y - t.size.y / 2.0),
+                                    &t,
+                                    if is_cur { acc } else { tc },
+                                );
+                                if let Some(bt) = bt {
+                                    let br = rect(r.rect.max.x - 42.0, r.rect.center().y - 10.0, 34.0, 20.0);
+                                    let is_book = ext == "M4B" || ext == "M4A";
+                                    pt.fill(
+                                        br,
+                                        Corner::Radius(6.0),
+                                        if is_cur {
+                                            acc.alpha(0.28)
+                                        } else if is_book {
+                                            acc.alpha(0.13)
+                                        } else {
+                                            tc.alpha(0.07)
+                                        },
+                                    );
+                                    pt.text(
+                                        vec2(br.center().x - bt.size.x / 2.0, br.center().y - bt.size.y / 2.0),
+                                        &bt,
+                                        if is_cur || is_book { acc } else { sc },
+                                    );
+                                }
+                                if r.clicked {
+                                    play = Some(p.clone());
+                                }
+                            }
+                        }
+                    }
+                });
             }
-            let w = ui.available_width();
-            ScrollArea::new().insets(0.0, 0.0).show_rows(ui, 38.0, files.len(), |ui, range| {
-                for p in &files[range] {
-                    let r = ui.allocate_response(vec2(w, 38.0), Sense::Click);
-                    let is_cur = playing.as_deref() == Some(p.as_path());
-                    let t = ellipsize(ui, &name_of(p), &TextStyle::new(13.5), w - 40.0);
-                    let (tc, sc) = (ui.surface.text_color(), ui.surface.secondary_color());
-                    let mut pt = ui.painter();
-                    if is_cur {
-                        pt.fill(r.rect, Corner::Radius(10.0), acc.alpha(0.22));
-                    } else if r.hovered {
-                        pt.fill(r.rect, Corner::Radius(10.0), tc.alpha(0.07));
-                    }
-                    pt.icon(vec2(r.rect.min.x + 18.0, r.rect.center().y), 15.0, Icon::Music, sc);
-                    pt.text(
-                        vec2(r.rect.min.x + 36.0, r.rect.center().y - t.size.y / 2.0),
-                        &t,
-                        if is_cur { acc } else { tc },
-                    );
-                    if r.clicked {
-                        play = Some(p.clone());
-                    }
-                }
-            });
         });
 
         if let Some(i) = go_root {

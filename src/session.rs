@@ -87,7 +87,7 @@ impl Session {
     /// Called once the window exists: lets background scans wake the UI, and resumes the last book.
     pub fn start(&mut self, waker: Option<rust_glass::Waker>, open_arg: Option<&Path>) {
         self.waker = waker;
-        if self.library.is_empty() && !self.saved.roots.is_empty() {
+        if !self.saved.roots.is_empty() {
             self.start_scan();
         }
         let opened = open_arg.is_some_and(|p| self.open_path(p));

@@ -472,6 +472,13 @@ fn walk_depth(dir: &Path, out: &mut Vec<Entry>, depth: usize) {
         let mut groups: BTreeMap<String, Vec<(PathBuf, Option<TaggedFile>)>> = BTreeMap::new();
         for f in files {
             let tf = read_tagged_file(&f);
+            let is_container = matches!(
+                f.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_ascii_lowercase())
+                    .as_deref(),
+                Some("m4b") | Some("m4a")
+            );
             let album_key = tf.as_ref()
                 .and_then(|tf| {
                     tf.primary_tag()
@@ -480,10 +487,17 @@ fn walk_depth(dir: &Path, out: &mut Vec<Entry>, depth: usize) {
                 })
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| {
-                    dir.file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| "Unknown Album".into())
+                    if is_container {
+                        f.file_stem()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| "Unknown Album".into())
+                    } else {
+                        dir.file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| "Unknown Album".into())
+                    }
                 });
             groups.entry(album_key).or_default().push((f, tf));
         }
