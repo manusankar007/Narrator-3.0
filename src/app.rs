@@ -1685,9 +1685,9 @@ impl Narrator {
 
         Panel::new("np-stage", stage_rect).corner(Corner::Radius(20.0)).padding(16.0).show(ctx, |ui| {
             let inner_w = ui.available_width();
-            // Header row: book title on left, 3D Viz toggle + preset stepper + Edit Tags on right
-            let right_ctrl_w = if viz_on { 286.0 } else { 180.0 };
-            let title_w = (inner_w - right_ctrl_w).max(90.0);
+            // Header row: book title on left, 3D Viz toggle + Edit Tags on right
+            let right_ctrl_w = if loaded { 196.0 } else { 104.0 };
+            let title_w = (inner_w - right_ctrl_w - 8.0).max(90.0);
             ui.horizontal(|ui| {
                 let t1 = ellipsize(ui, &title, &TextStyle::new(17.5).weight(Weight::Semibold), title_w);
                 let t2 = ellipsize(ui, &sub, &TextStyle::new(12.5), title_w);
@@ -1696,7 +1696,7 @@ impl Narrator {
                 let mut p = ui.painter();
                 p.text(vec2(tr.rect.min.x, tr.rect.min.y + 1.0), &t1, tc);
                 p.text(vec2(tr.rect.min.x, tr.rect.min.y + 23.0), &t2, sc);
-                let spacer = (ui.available_width() - right_ctrl_w + 6.0).max(0.0);
+                let spacer = (ui.available_width() - right_ctrl_w).max(0.0);
                 if spacer > 0.0 {
                     ui.allocate_response(vec2(spacer, 1.0), Sense::Hover);
                 }
@@ -1708,12 +1708,6 @@ impl Narrator {
                 if ui.add(viz_btn).clicked() {
                     toggle_viz = true;
                 }
-                if viz_on {
-                    if ui.button("<").clicked() { step_viz = -1; }
-                    let vnum = format!("{}/16", self.mesh.current().id);
-                    ui.caption(&vnum);
-                    if ui.button(">").clicked() { step_viz = 1; }
-                }
                 if loaded && ui.button("Edit Tags").clicked() {
                     edit_album = true;
                 }
@@ -1721,13 +1715,20 @@ impl Narrator {
 
             if viz_on {
                 let cur = self.mesh.current();
-                let st = if playing { "Live · click to cycle" } else { "Paused · press Play to animate" };
-                ui.caption(&format!("{} — {}", cur.name, st));
+                let st = if playing { "Live · click stage to cycle" } else { "Paused · press Play to animate" };
+                ui.horizontal(|ui| {
+                    if ui.button("<").clicked() { step_viz = -1; }
+                    let vnum = format!("{}/16", cur.id);
+                    ui.caption(&vnum);
+                    if ui.button(">").clicked() { step_viz = 1; }
+                    ui.space(6.0);
+                    ui.caption(&format!("{} — {}", cur.name, st));
+                });
             }
             ui.space(6.0);
 
             // Hero stage: 3D Viz when enabled, album art ONLY when disabled
-            let deck_h = 132.0;
+            let deck_h = 166.0;
             let hero_h = (ui.available_height() - deck_h).max(160.0);
             let hr = ui.allocate_response(vec2(inner_w, hero_h), Sense::Click);
             if viz_on {
@@ -1735,7 +1736,7 @@ impl Narrator {
                 if hr.clicked { step_viz = 1; }
                 else if hr.secondary_clicked { step_viz = -1; }
             } else {
-                let side = (hero_h - 12.0).min(inner_w - 16.0).clamp(120.0, 440.0);
+                let side = (hero_h - 12.0).min(inner_w - 16.0).clamp(120.0, 420.0);
                 let art = rect(hr.rect.center().x - side / 2.0, hr.rect.center().y - side / 2.0, side, side);
                 let (sc, fill) = (ui.surface.secondary_color(), ui.surface.fill_color());
                 let mut p = ui.painter();
@@ -1779,22 +1780,8 @@ impl Narrator {
 
                 ui.space(8.0);
 
-                // Controls row: Mute+Volume | Transport | EQ + Playback Settings + Mini
-                ui.horizontal(|ui| {
-                    let tc = ui.surface.text_color();
-                    if Self::mute_button(ui, muted, tc) {
-                        toggle_mute = true;
-                    }
-                    let mut vol = self.s.saved.volume;
-                    let vr = ui.add(Slider::new(&mut vol, 0.0..=1.0).width(78.0));
-                    ui.ctx.access_label(vr.id, "Volume");
-                    if vr.changed { vol_change = Some(vol); }
-                    if vr.released { vol_rel = true; }
-                    ui.caption(&format!("{:.0}%", vol * 100.0));
-
-                    let left_gap = ((inner_w - 500.0) / 2.0).max(8.0);
-                    ui.allocate_response(vec2(left_gap, 1.0), Sense::Hover);
-
+                // Row 1: Centered primary transport controls
+                ui.horizontal_centered(|ui| {
                     if ui.icon_button(Icon::Backward).clicked() { prev = true; }
                     if ui.button(&format!("-{seek_step}")).clicked() { skip = -(seek_step as f32); }
                     if ui.add(Button::new(if playing { "Pause" } else { "Play" }).prominent()).clicked() {
@@ -1802,9 +1789,25 @@ impl Narrator {
                     }
                     if ui.button(&format!("+{seek_step}")).clicked() { skip = seek_step as f32; }
                     if ui.icon_button(Icon::Forward).clicked() { next = true; }
+                });
 
-                    let right_gap = ((inner_w - 500.0) / 2.0).max(8.0);
-                    ui.allocate_response(vec2(right_gap, 1.0), Sense::Hover);
+                ui.space(6.0);
+
+                // Row 2: Mute + Volume (left) | EQ + Playback Settings + Mini (right)
+                ui.horizontal(|ui| {
+                    let tc = ui.surface.text_color();
+                    if Self::mute_button(ui, muted, tc) {
+                        toggle_mute = true;
+                    }
+                    let mut vol = self.s.saved.volume;
+                    let vr = ui.add(Slider::new(&mut vol, 0.0..=1.0).width(96.0));
+                    ui.ctx.access_label(vr.id, "Volume");
+                    if vr.changed { vol_change = Some(vol); }
+                    if vr.released { vol_rel = true; }
+                    ui.caption(&format!("{:.0}%", vol * 100.0));
+
+                    let gap = (inner_w - 360.0).max(12.0);
+                    ui.allocate_response(vec2(gap, 1.0), Sense::Hover);
 
                     let eq_btn = if self.s.saved.eq.enabled { Button::new("EQ").prominent() } else { Button::new("EQ") };
                     if ui.add(eq_btn).clicked() { toggle_eq = true; }
@@ -2318,7 +2321,7 @@ impl Narrator {
                 });
                 ui.horizontal(|ui| {
                     ui.caption(&fmt(scrub.unwrap_or(pos)));
-                    let right_controls = if show_edit { 326.0 } else { 250.0 };
+                    let right_controls = if show_edit { 344.0 } else { 276.0 };
                     let w = (ui.available_width() - right_controls).max(80.0);
                     let mut v = slider_display_pos(pos, total, w, scrub);
                     let r = ui.add(Slider::new(&mut v, 0.0..=total.max(1.0)).width(w));

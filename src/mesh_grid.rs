@@ -370,14 +370,26 @@ impl MeshGrid {
                     }
                     let col = mesh_color(v, vu[i], zn, vh[i], la);
                     let a = vec2(sx[i], sy[i]);
+                    if !bounds.contains(a) {
+                        continue;
+                    }
                     if c < cols && vis[i + 1] {
-                        p.line(a, vec2(sx[i + 1], sy[i + 1]), stroke, col);
+                        let b = vec2(sx[i + 1], sy[i + 1]);
+                        if bounds.contains(b) {
+                            p.line(a, b, stroke, col);
+                        }
                     }
                     if r < rows && vis[i + cols + 1] {
-                        p.line(a, vec2(sx[i + cols + 1], sy[i + cols + 1]), stroke, col);
+                        let b = vec2(sx[i + cols + 1], sy[i + cols + 1]);
+                        if bounds.contains(b) {
+                            p.line(a, b, stroke, col);
+                        }
                     }
                     if c < cols && r < rows && vis[i + cols + 2] {
-                        p.line(a, vec2(sx[i + cols + 2], sy[i + cols + 2]), stroke * 0.85, col.alpha(la * 0.72));
+                        let b = vec2(sx[i + cols + 2], sy[i + cols + 2]);
+                        if bounds.contains(b) {
+                            p.line(a, b, stroke * 0.85, col.alpha(la * 0.72));
+                        }
                     }
                     if is_main && v.show_dots && vh[i] > 0.32 && (c + r) % 2 == 0 {
                         let d = 2.6 + vh[i] * 2.4;
