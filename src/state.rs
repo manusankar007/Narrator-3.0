@@ -19,7 +19,9 @@ pub enum UpdateMode {
 pub struct Saved {
     pub last: Option<String>,
     pub speed: f32,
+    pub seek_secs: u32,
     pub volume: f32,
+    pub viz_enabled: bool,
     pub theme: ThemePreset,
     pub accent: [u8; 3],
     pub auto_accent: bool,
@@ -40,7 +42,9 @@ impl Default for Saved {
         Saved {
             last: None,
             speed: 1.0,
+            seek_secs: 30,
             volume: 1.0,
+            viz_enabled: false,
             theme: preset,
             accent: preset.default_accent(),
             auto_accent: false,
@@ -107,5 +111,11 @@ pub fn load_saved() -> (Saved, Vec<Entry>) {
     if saved.roots.iter().all(|r| r.exists()) && prune_missing_entries(&mut library) > 0 {
         save_library(&library);
     }
+    if ![5, 10, 15, 20, 30].contains(&saved.seek_secs) {
+        saved.seek_secs = 30;
+    }
+    // Vocabulary feature was removed; clean up any legacy saved file on disk.
+    let _ = std::fs::remove_file(data_dir().join("vocab.json"));
+    let _ = std::fs::remove_file(data_dir().join("vocab.bad"));
     (saved, library)
 }

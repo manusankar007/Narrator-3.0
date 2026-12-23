@@ -6,7 +6,6 @@ use crate::state::{Saved, load_saved, save_library, save_state};
 use crate::readalong::RaAct;
 use crate::tag_editor::{CoverAction, EditScope, TagSaveRequest, write_m4b_chapters, write_tags_batch};
 use crate::transcribe::{self, Status, TrackJob, Transcriber};
-use crate::vocab::{self, VocAct, Vocab, VocabItem};
 use std::{
     path::Path,
     sync::mpsc,
@@ -24,7 +23,6 @@ pub struct Session {
     pub wants_play: bool,
     pub sleep_at: Option<Instant>,
     pub sleep_minutes: Option<u64>,
-    pub vocab: Vocab,
     pub transcriber: Transcriber,
     /// The book the running (or last) transcription job belongs to.
     pub job_book: String,
@@ -34,6 +32,7 @@ pub struct Session {
     pub library_replaced: bool,
     /// Fixed position for screenshots and tests; `None` in normal use.
     pub pos_override: Option<f32>,
+    last_volume: f32,
     base: f32,
     same_file_next: bool,
     /// Pause once playback passes this position (used to play a single saved phrase).
@@ -51,6 +50,7 @@ fn nanos() -> usize {
 impl Session {
     pub fn new() -> Self {
         let (saved, library) = load_saved();
+        let last_volume = if saved.volume > 0.01 { saved.volume } else { 1.0 };
         let mut engine = Engine::new(&saved.eq);
         engine.set_volume(saved.volume);
         engine.set_speed(saved.speed);
@@ -64,12 +64,12 @@ impl Session {
             wants_play: false,
             sleep_at: None,
             sleep_minutes: None,
-            vocab: Vocab::load(),
             transcriber: Transcriber::new(),
             job_book: String::new(),
             toasts: vec![],
             library_replaced: false,
             pos_override: None,
+            last_volume,
             base: 0.0,
             same_file_next: false,
             play_until: None,
@@ -299,6 +299,7 @@ impl Session {
         } else {
             self.engine.pause();
             self.wants_play = false;
+            self.persist_state();
         }
     }
 
@@ -308,11 +309,27 @@ impl Session {
             secs = secs.min((t - 0.05).max(0.0));
         }
         self.engine.seek(secs + self.base);
+        self.persist_state();
     }
 
     pub fn skip(&mut self, delta: f32) {
         let p = self.pos();
         self.seek_to(p + delta);
+    }
+
+    pub fn skip_back(&mut self) {
+        self.skip(-(self.saved.seek_secs as f32));
+    }
+
+    pub fn skip_forward(&mut self) {
+        self.skip(self.saved.seek_secs as f32);
+    }
+
+    pub fn set_seek_secs(&mut self, secs: u32) {
+        if [5, 10, 15, 20, 30].contains(&secs) {
+            self.saved.seek_secs = secs;
+            self.persist_state();
+        }
     }
 
     pub fn next_track(&mut self) {
@@ -337,6 +354,7 @@ impl Session {
     pub fn goto_track(&mut self, i: usize) {
         let w = self.wants_play;
         self.play_index(i, 0.0, w);
+        self.persist_state();
     }
 
     pub fn shuffle(&mut self, ids: &[String]) {
@@ -368,8 +386,29 @@ impl Session {
     }
 
     pub fn set_volume(&mut self, v: f32) {
+        let v = v.clamp(0.0, 1.0);
+        if v > 0.01 {
+            self.last_volume = v;
+        }
         self.saved.volume = v;
         self.engine.set_volume(v);
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.saved.volume <= 0.001
+    }
+
+    pub fn toggle_mute(&mut self) {
+        if self.is_muted() {
+            let restore = if self.last_volume > 0.01 { self.last_volume } else { 1.0 };
+            self.saved.volume = restore;
+            self.engine.set_volume(restore);
+        } else {
+            self.last_volume = self.saved.volume;
+            self.saved.volume = 0.0;
+            self.engine.set_volume(0.0);
+        }
+        self.persist_state();
     }
 
     pub fn set_sleep(&mut self, minutes: Option<u64>) {
@@ -414,53 +453,18 @@ impl Session {
         }
     }
 
-    // ---- saved phrases ----
-
-    pub fn play_phrase(&mut self, book_id: &str, track: usize, t0: f32, t1: f32) {
-        if self.entry.as_ref().map(|e| e.id.as_str()) != Some(book_id) {
-            match self.library.iter().find(|e| e.id == book_id).cloned() {
-                Some(e) => self.open_entry(e, false),
-                None => {
-                    self.toast("That book is no longer in the library.");
-                    return;
-                }
-            }
-        }
-        self.play_index(track, (t0 - 0.15).max(0.0), true);
-        self.play_until = Some((t1 + 0.15, Instant::now()));
-    }
-
-    pub fn voc_act(&mut self, a: VocAct) {
-        match a {
-            VocAct::Play(id) => {
-                if let Some(it) = self.vocab.items.iter().find(|i| i.id == id).cloned() {
-                    self.play_phrase(&it.book_id, it.track, it.t0, it.t1);
-                }
-            }
-            VocAct::Delete(id) => self.vocab.remove(id),
-            VocAct::Review(id, knew) => self.vocab.review(id, knew),
-        }
-    }
-
     // ---- read-along and transcription ----
 
     pub fn transcription_status(&self) -> Status {
         self.transcriber.status()
     }
 
-    /// (transcript key, chapter title, chapter length, saved phrase ranges) for the current chapter.
-    pub fn ra_info(&self) -> Option<(String, String, f32, Vec<(f32, f32)>)> {
+    /// (transcript key, chapter title, chapter length) for the current chapter.
+    pub fn ra_info(&self) -> Option<(String, String, f32)> {
         let e = self.entry.as_ref()?;
         let t = e.tracks.get(self.book.index)?;
-        let saved = self
-            .vocab
-            .items
-            .iter()
-            .filter(|v| v.book_id == e.id && v.track == self.book.index)
-            .map(|v| (v.t0, v.t1))
-            .collect();
         let dur = if t.dur > 0.0 { t.dur } else { self.total.unwrap_or(0.0) };
-        Some((transcribe::track_key(&t.path, t.start), t.title.clone(), dur, saved))
+        Some((transcribe::track_key(&t.path, t.start), t.title.clone(), dur))
     }
 
     pub fn start_transcription(&mut self) {
@@ -487,30 +491,9 @@ impl Session {
         }
     }
 
-    /// Applies everything except `RaAct::Close`, which only the view can act on.
     pub fn apply_ra(&mut self, a: RaAct) {
         match a {
             RaAct::Seek(t) => self.seek_to(t),
-            RaAct::Save { text, context, t0, t1 } => {
-                if let Some(e) = &self.entry {
-                    self.vocab.add(VocabItem {
-                        id: vocab::now_ms(),
-                        text,
-                        context,
-                        book_id: e.id.clone(),
-                        book_title: e.title.clone(),
-                        track: self.book.index,
-                        t0,
-                        t1,
-                        added: vocab::now(),
-                        level: 0,
-                        due: 0,
-                        right: 0,
-                        wrong: 0,
-                    });
-                    self.toast("Saved to vocabulary.");
-                }
-            }
             RaAct::PlayPhrase(t0, t1) => {
                 self.seek_to(t0);
                 self.engine.play();
@@ -519,7 +502,6 @@ impl Session {
             }
             RaAct::Transcribe => self.start_transcription(),
             RaAct::Cancel => self.transcriber.cancel(),
-            RaAct::Close => {}
         }
     }
 

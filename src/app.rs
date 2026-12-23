@@ -7,7 +7,7 @@ use crate::{
     library::{CoverWorker, EXTS, fmt, progress, remaining_secs},
     mesh_grid::MeshGrid,
     mini::MiniMode,
-    readalong::{RaAct, ReadAlong},
+    readalong::ReadAlong,
     session::{Session, open_in_file_manager, open_url},
     state::UpdateMode,
     tag_editor::{CoverAction, TagEditorState, read_extended_tags},
@@ -19,7 +19,6 @@ use crate::{
     transcribe::{self, Model},
     updater::{self, RestartPlan, UpdateEvent, UpdateState},
     viz::Visualizer,
-    vocab_view::{self, VocabUi},
     window::WindowCtl,
 };
 use rust_glass::{
@@ -36,16 +35,18 @@ use std::{
     time::Duration,
 };
 
-const SPEEDS: [f32; 6] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+const SPEEDS: [f32; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+const SEEK_STEPS: [u32; 5] = [5, 10, 15, 20, 30];
 const V_ALBUMS: usize = 0;
 const V_ARTISTS: usize = 1;
 const V_GENRES: usize = 2;
 const V_FOLDERS: usize = 3;
-const V_VOCAB: usize = 4;
-const V_VIZ: usize = 6;
-const V_SETTINGS: usize = 7;
+const V_READ_ALONG: usize = 4;
+const V_NOW_PLAYING: usize = 5;
+const V_SETTINGS: usize = 6;
 
-const TOP_H: f32 = 54.0;
+const SIDEBAR_W: f32 = 204.0;
+const SEARCH_H: f32 = 48.0;
 const QUEUE_W: f32 = 320.0;
 const CARD_TEXT: f32 = 42.0;
 
@@ -82,10 +83,11 @@ pub struct Narrator {
     genre_sel: Option<String>,
     queue_open: bool,
     scrub: Option<f32>,
-    vocab_ui: VocabUi,
     ra: ReadAlong,
     eq_ui: EqUi,
     tag: TagEditorState,
+    playback_menu_open: bool,
+    np_right_tab: usize,
     cover_rx: Option<mpsc::Receiver<Result<Option<(Vec<u8>, u32, u32, Vec<u8>)>, String>>>,
     waker: Option<rust_glass::Waker>,
     hk: Option<Hotkeys>,
@@ -210,7 +212,7 @@ impl Narrator {
             covers: HashMap::new(),
             backs: HashMap::new(),
             accents: HashMap::new(),
-            nav: V_ARTISTS,
+            nav: V_ALBUMS,
             search: String::new(),
             sort: 0,
             artist_mode: 0,
@@ -219,10 +221,11 @@ impl Narrator {
             genre_sel: None,
             queue_open: true,
             scrub: None,
-            vocab_ui: VocabUi::default(),
             ra: ReadAlong::default(),
             eq_ui: EqUi::default(),
             tag: TagEditorState::default(),
+            playback_menu_open: false,
+            np_right_tab: 0,
             cover_rx: None,
             waker: None,
             hk: None,
@@ -251,10 +254,6 @@ impl Narrator {
 
     pub fn viz_mode(&self) -> usize {
         self.viz.mode
-    }
-
-    pub fn vocab_count(&self) -> usize {
-        self.s.vocab.items.len()
     }
 
     pub fn load_demo(&mut self, view: usize) {
@@ -294,16 +293,6 @@ impl Narrator {
         });
         self.s.total = Some(1620.0);
         self.s.saved.roots = vec![PathBuf::from("/tmp/demo_music")];
-        let mk = |id: u64, text: &str, ctx: &str| crate::vocab::VocabItem {
-            id, text: text.into(), context: ctx.into(), book_id: "demo1".into(),
-            book_title: "Dune".into(), track: 0, t0: 1.0, t1: 2.0, added: 0,
-            level: (id % 3) as u8, due: 0, right: 0, wrong: 0,
-        };
-        self.s.vocab.items = vec![
-            mk(1, "a mote of dust", "He watched a mote of dust drift through the shaft of light."),
-            mk(2, "sietch", "They reached the sietch before the sandstorm broke."),
-            mk(3, "fear is the mind-killer", "I must not fear. Fear is the mind-killer."),
-        ];
         if view == 3 {
             self.folder_dir = Some(PathBuf::from("/tmp/demo_music/Fantasy/Dune"));
         }
@@ -316,14 +305,7 @@ impl Narrator {
                 .collect();
             let key = crate::transcribe::track_key(std::path::Path::new("/demo/1/2.mp3"), 0.0);
             crate::transcribe::save(&key, &crate::transcribe::Transcript { words, done: vec![0] });
-            self.s.vocab.items.push(mk(9, "water skins", "Mara counted the water skins twice."));
-            if let Some(it) = self.s.vocab.items.last_mut() {
-                it.track = 2;
-                it.t0 = 6.2;
-                it.t1 = 7.3;
-            }
             self.s.pos_override = Some(9.0);
-            self.ra.open = true;
             if std::env::var("RA_SELECT").is_ok() {
                 self.ra.select(12, 14);
             }
@@ -352,15 +334,13 @@ impl Narrator {
             }
             self.viz.set_demo(bands, 0.75, 6.3);
             self.viz.mode = std::env::var("VIZ_MODE").ok().and_then(|m| m.parse().ok()).unwrap_or(0);
+            self.s.saved.viz_enabled = true;
         }
         self.nav = match view {
-            12 => V_VIZ,
-            7 => {
-                self.vocab_ui.all = true;
-                V_VOCAB
-            }
-            0 | 1 | 2 | 3 | 4 => view,
-            _ => V_ARTISTS,
+            12 => V_NOW_PLAYING,
+            7 | 8 => V_READ_ALONG,
+            0 | 1 | 2 | 3 | 4 | 5 | 6 => view,
+            _ => V_ALBUMS,
         };
     }
 
@@ -532,16 +512,20 @@ impl Narrator {
         if ctx.ime_area.is_some() {
             return;
         }
+        if ctx.input.take_key(Key::Escape) && self.playback_menu_open {
+            self.playback_menu_open = false;
+            return;
+        }
         if ctx.input.take_key(Key::Space) {
             self.s.toggle();
             self.shortcuts_fired += 1;
         }
         if ctx.input.take_key(Key::Left) {
-            self.s.skip(-10.0);
+            self.s.skip_back();
             self.shortcuts_fired += 1;
         }
         if ctx.input.take_key(Key::Right) {
-            self.s.skip(30.0);
+            self.s.skip_forward();
             self.shortcuts_fired += 1;
         }
     }
@@ -616,10 +600,11 @@ impl Narrator {
                     ui.caption(&fmt(total));
                 });
                 ui.horizontal_centered(|ui| {
+                    let step = self.s.saved.seek_secs;
                     if ui.icon_button(Icon::Backward).clicked() { prev = true }
-                    if ui.button("-30").clicked() { skip = -30.0 }
+                    if ui.button(&format!("-{step}")).clicked() { skip = -(step as f32) }
                     if ui.icon_button(if playing { Icon::Pause } else { Icon::Play }).clicked() { toggle = true }
-                    if ui.button("+30").clicked() { skip = 30.0 }
+                    if ui.button(&format!("+{step}")).clicked() { skip = step as f32 }
                     if ui.icon_button(Icon::Forward).clicked() { next = true }
                 });
             });
@@ -771,86 +756,120 @@ impl Narrator {
         }
     }
 
-    // ---- top bar ----
+    // ---- sidebar & search header ----
 
-    fn top_bar(&mut self, ctx: &mut Context, area: Rect) {
-        let (mut go_nav, mut flip_theme, mut open_queue, mut do_restart) =
-            (None, false, false, None::<RestartPlan>);
-        let has_entry = self.s.entry.is_some();
-        let queue_open = self.queue_open;
+    fn mute_button(ui: &mut Ui, muted: bool, color: Color) -> bool {
+        let r = ui.allocate_response(vec2(28.0, 28.0), Sense::Click);
+        let mut p = ui.painter();
+        if r.hovered {
+            p.fill(r.rect, Corner::Radius(8.0), color.alpha(0.12));
+        }
+        p.icon(r.rect.center(), 16.0, Icon::Volume, if muted { color.alpha(0.5) } else { color });
+        if muted {
+            let c = r.rect.center();
+            p.line(vec2(c.x - 8.0, c.y - 8.0), vec2(c.x + 8.0, c.y + 8.0), 2.0, color);
+        }
+        r.clicked
+    }
+
+    fn nav_pill(ui: &mut Ui, w: f32, label: &str, icon: Icon, active: bool, acc: Color) -> bool {
+        let r = ui.allocate_response(vec2(w, 38.0), Sense::Click);
+        let (tc, sc) = (ui.surface.text_color(), ui.surface.secondary_color());
+        let lt = ui.layout_text(label, &TextStyle::new(13.5).weight(if active { Weight::Semibold } else { Weight::Medium }));
+        let mut p = ui.painter();
+        if active {
+            p.fill(r.rect, Corner::Radius(12.0), acc.alpha(0.22));
+            p.fill(
+                rect(r.rect.min.x + 2.0, r.rect.min.y + 9.0, 3.0, r.rect.height() - 18.0),
+                Corner::Radius(1.5),
+                acc,
+            );
+        } else if r.hovered {
+            p.fill(r.rect, Corner::Radius(12.0), tc.alpha(0.07));
+        }
+        p.icon(vec2(r.rect.min.x + 19.0, r.rect.center().y), 16.0, icon, if active { acc } else { sc });
+        p.text(
+            vec2(r.rect.min.x + 38.0, r.rect.center().y - lt.size.y / 2.0),
+            &lt,
+            if active { tc } else { tc.alpha(0.88) },
+        );
+        r.clicked
+    }
+
+    fn sidebar(&mut self, ctx: &mut Context, area: Rect) {
+        let (mut go_nav, mut flip_theme, mut do_restart) = (None, false, None::<RestartPlan>);
         let dark = self.s.saved.theme.is_dark();
-        let active_nav = if self.ra.open { None } else { Some(self.nav) };
+        let active_nav = self.nav;
         let logo = self.logo;
+        let acc = accent_color(self.accent());
         let restart_info = match &self.update_state {
             UpdateState::RestartRequired { tag, plan, .. } => Some((tag.clone(), plan.clone())),
             _ => None,
         };
 
-        Panel::new("top", area).corner(Corner::Radius(20.0)).padding(9.0).show(ctx, |ui| {
+        Panel::new("sidebar", area).corner(Corner::Radius(20.0)).padding(12.0).show(ctx, |ui| {
+            let w = ui.available_width();
             ui.horizontal(|ui| {
                 if let Some(l) = logo {
-                    ui.image(l, vec2(30.0, 30.0), Corner::Radius(6.0));
+                    ui.image(l, vec2(30.0, 30.0), Corner::Radius(7.0));
                 }
-                for (id, label) in [
-                    (V_ARTISTS, "ARTISTS"),
-                    (V_GENRES, "GENRES"),
-                    (V_ALBUMS, "ALBUMS"),
-                    (V_FOLDERS, "FOLDERS"),
-                    (V_VOCAB, "VOCAB"),
-                ] {
-                    let b = if active_nav == Some(id) {
-                        Button::new(label).prominent()
-                    } else {
-                        Button::new(label)
-                    };
-                    if ui.add(b).clicked() {
-                        go_nav = Some(id);
-                    }
-                }
-                let restart_w = if restart_info.is_some() { 132.0 } else { 0.0 };
-                let right_w = (if has_entry && !queue_open { 200.0 } else { 126.0 }) + restart_w;
-                let search_w = (ui.available_width() - right_w).clamp(110.0, 240.0);
-                let spacer = (ui.available_width() - right_w - search_w).max(0.0);
-                if spacer > 0.0 {
-                    ui.allocate_response(vec2(spacer, 1.0), Sense::Hover);
-                }
-                let mut search_changed = false;
-                ui.vertical(search_w, |ui| {
-                    if ui.search_field(&mut self.search, "Search artists, genres, albums").changed {
-                        search_changed = true;
-                    }
-                });
-                if search_changed && matches!(self.nav, V_SETTINGS | V_VOCAB | V_VIZ) {
-                    go_nav = Some(V_ALBUMS);
-                }
-                if let Some((tag, plan)) = &restart_info {
-                    if ui.prominent_button(&format!("Restart {tag}")).clicked() {
-                        do_restart = Some(plan.clone());
-                    }
-                }
-                if has_entry && !queue_open && ui.button("Queue").clicked() {
-                    open_queue = true;
-                }
-                if ui.button(if dark { "Light" } else { "Dark" }).clicked() {
-                    flip_theme = true;
-                }
-                if ui.icon_button(Icon::Gear).clicked() {
-                    go_nav = Some(V_SETTINGS);
-                }
+                let nt = ui.layout_text("Narrator", &TextStyle::new(16.0).weight(Weight::Semibold));
+                let tc = ui.surface.text_color();
+                let r = ui.allocate_response(vec2(nt.size.x + 4.0, 30.0), Sense::Hover);
+                ui.painter().text(vec2(r.rect.min.x + 2.0, r.rect.center().y - nt.size.y / 2.0), &nt, tc);
             });
+            ui.space(12.0);
+            for (id, label, icon) in [
+                (V_ALBUMS, "Albums", Icon::Grid),
+                (V_ARTISTS, "Artists", Icon::User),
+                (V_GENRES, "Genres", Icon::Layers),
+                (V_FOLDERS, "Folders", Icon::Folder),
+                (V_READ_ALONG, "Read Along", Icon::Eye),
+                (V_NOW_PLAYING, "Now Playing", Icon::Play),
+            ] {
+                if Self::nav_pill(ui, w, label, icon, active_nav == id, acc) {
+                    go_nav = Some(id);
+                }
+                ui.space(3.0);
+            }
+
+            let bottom_h = if restart_info.is_some() { 126.0 } else { 84.0 };
+            let flex_h = (ui.available_height() - bottom_h).max(8.0);
+            ui.space(flex_h);
+
+            if let Some((tag, plan)) = &restart_info {
+                if ui.prominent_button(&format!("Restart {tag}")).clicked() {
+                    do_restart = Some(plan.clone());
+                }
+                ui.space(4.0);
+            }
+            if Self::nav_pill(
+                ui,
+                w,
+                if dark { "Light mode" } else { "Dark mode" },
+                if dark { Icon::Sun } else { Icon::Moon },
+                false,
+                acc,
+            ) {
+                flip_theme = true;
+            }
+            ui.space(3.0);
+            if Self::nav_pill(ui, w, "Settings", Icon::Gear, active_nav == V_SETTINGS, acc) {
+                go_nav = Some(V_SETTINGS);
+            }
         });
 
         if let Some(plan) = do_restart {
             self.apply_update_restart(ctx, &plan);
         }
-
         if let Some(v) = go_nav {
+            if v != V_NOW_PLAYING {
+                self.playback_menu_open = false;
+            }
             self.nav = v;
-            self.ra.open = false;
-        }
-        if open_queue {
-            self.queue_open = true;
-            self.ra.open = false;
+            if v == V_READ_ALONG {
+                self.s.read_along_opened();
+            }
         }
         if flip_theme {
             self.s.saved.theme = if self.s.saved.theme.is_dark() {
@@ -860,6 +879,54 @@ impl Narrator {
             };
             self.s.saved.accent = self.s.saved.theme.default_accent();
             self.s.persist_state();
+        }
+    }
+
+    fn search_header(&mut self, ctx: &mut Context, area: Rect) {
+        let page_title = match self.nav {
+            V_ALBUMS => "Albums",
+            V_ARTISTS => "Artists",
+            V_GENRES => "Genres",
+            V_FOLDERS => "Folders",
+            _ => "",
+        };
+        let has_entry = self.s.entry.is_some();
+        let queue_open = self.queue_open;
+        let (mut open_queue, mut edit_cur) = (false, false);
+        let cur_id = self.s.entry.as_ref().map(|e| e.id.clone());
+
+        Panel::new("search-hdr", area).corner(Corner::Radius(16.0)).padding(8.0).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let ht = ui.layout_text(page_title, &TextStyle::new(16.0).weight(Weight::Semibold));
+                let tc = ui.surface.text_color();
+                let hr = ui.allocate_response(vec2(ht.size.x + 12.0, 30.0), Sense::Hover);
+                ui.painter().text(vec2(hr.rect.min.x + 6.0, hr.rect.center().y - ht.size.y / 2.0), &ht, tc);
+
+                let right_w = if has_entry && !queue_open { 170.0 } else if has_entry { 102.0 } else { 0.0 };
+                let search_w = (ui.available_width() - right_w - 16.0).clamp(150.0, 340.0);
+                let spacer = (ui.available_width() - right_w - search_w - 8.0).max(0.0);
+                if spacer > 0.0 {
+                    ui.allocate_response(vec2(spacer, 1.0), Sense::Hover);
+                }
+                ui.vertical(search_w, |ui| {
+                    ui.search_field(&mut self.search, "Search title, author, genre...");
+                });
+                if has_entry && !queue_open && ui.button("Queue").clicked() {
+                    open_queue = true;
+                }
+                if has_entry && ui.button("Edit Tags").clicked() {
+                    edit_cur = true;
+                }
+            });
+        });
+
+        if open_queue {
+            self.queue_open = true;
+        }
+        if edit_cur {
+            if let Some(id) = cur_id {
+                self.edit_album(&id);
+            }
         }
     }
 
@@ -1575,30 +1642,359 @@ impl Narrator {
         if let Some(m) = sleep_pick { self.s.set_sleep(m); }
     }
 
-    fn visualizer(&mut self, ui: &mut Ui) {
-        ui.heading("3D Mesh Grid Visualizer");
-        let labels: [&str; 16] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"];
-        let mut m = self.mesh.variant;
-        if ui.segmented(&mut m, &labels).changed {
-            self.mesh.variant = m;
-        }
+    fn now_playing_view(&mut self, ctx: &mut Context, area: Rect) {
+        let acc = accent_color(self.accent());
+        let right_w = if area.width() >= 760.0 { 308.0 } else { 244.0 };
+        let stage_w = (area.width() - right_w - MARGIN).max(260.0);
+        let stage_rect = rect(area.min.x, area.min.y, stage_w, area.height());
+        let side_rect = rect(stage_rect.max.x + MARGIN, area.min.y, right_w, area.height());
+
+        let loaded = self.s.entry.is_some();
         let playing = self.s.is_playing();
-        let cur = self.mesh.current();
-        let status = if playing {
-            "Live (click for next, right-click for previous)"
-        } else {
-            "Paused — static preview (press Play to animate)"
+        let (pos, total) = (self.s.pos(), self.s.total.unwrap_or(0.0));
+        let speed = self.s.effective_speed();
+        let seek_step = self.s.saved.seek_secs;
+        let viz_on = self.s.saved.viz_enabled;
+        let muted = self.s.is_muted();
+        let cur_id = self.s.entry.as_ref().map(|e| e.id.clone());
+        let (title, sub, cover, prog, time_left) = match &self.s.entry {
+            Some(e) => (
+                e.title.clone(),
+                format!("{} · {}", e.effective_album_artist(), e.effective_genre()),
+                self.covers.get(&e.id).copied().flatten(),
+                progress(e, &self.s.book, pos),
+                remaining_secs(e, &self.s.book, pos, speed),
+            ),
+            None => (
+                "Nothing playing".into(),
+                "Pick an album or audio file to begin".into(),
+                None,
+                0.0,
+                0.0,
+            ),
         };
-        ui.caption(&format!("Variant #{} · {}  —  {}", cur.id, cur.name, status));
-        let w = ui.available_width();
-        let h = ui.available_height().max(160.0);
-        let r = ui.allocate_response(vec2(w, h), Sense::Click);
-        self.mesh.draw(ui, r.rect, playing);
-        if r.clicked {
-            self.mesh.step(1);
-        } else if r.secondary_clicked {
-            self.mesh.step(-1);
+        let (mut toggle, mut prev, mut next, mut skip) = (false, false, false, 0.0f32);
+        let (mut seek_to, mut scrub) = (None, self.scrub);
+        let (mut toggle_viz, mut step_viz, mut toggle_eq, mut edit_album, mut go_mini) =
+            (false, 0i32, false, false, false);
+        let (mut toggle_mute, mut vol_change, mut vol_rel) = (false, None::<f32>, false);
+        let (mut toggle_pb_menu, mut speed_pick, mut seek_step_pick, mut sleep_pick) =
+            (false, None::<f32>, None::<u32>, None::<Option<u64>>);
+        let (mut goto, mut edit_tr, mut add_bm, mut seek_bm, mut del_bm) =
+            (None, None, false, None, None);
+
+        Panel::new("np-stage", stage_rect).corner(Corner::Radius(20.0)).padding(16.0).show(ctx, |ui| {
+            let inner_w = ui.available_width();
+            // Header row: book title on left, 3D Viz toggle + preset stepper + Edit Tags on right
+            let right_ctrl_w = if viz_on { 286.0 } else { 180.0 };
+            let title_w = (inner_w - right_ctrl_w).max(90.0);
+            ui.horizontal(|ui| {
+                let t1 = ellipsize(ui, &title, &TextStyle::new(17.5).weight(Weight::Semibold), title_w);
+                let t2 = ellipsize(ui, &sub, &TextStyle::new(12.5), title_w);
+                let (tc, sc) = (ui.surface.text_color(), ui.surface.secondary_color());
+                let tr = ui.allocate_response(vec2(title_w, 40.0), Sense::Hover);
+                let mut p = ui.painter();
+                p.text(vec2(tr.rect.min.x, tr.rect.min.y + 1.0), &t1, tc);
+                p.text(vec2(tr.rect.min.x, tr.rect.min.y + 23.0), &t2, sc);
+                let spacer = (ui.available_width() - right_ctrl_w + 6.0).max(0.0);
+                if spacer > 0.0 {
+                    ui.allocate_response(vec2(spacer, 1.0), Sense::Hover);
+                }
+                let viz_btn = if viz_on {
+                    Button::new("3D Viz ON").prominent()
+                } else {
+                    Button::new("3D Viz")
+                };
+                if ui.add(viz_btn).clicked() {
+                    toggle_viz = true;
+                }
+                if viz_on {
+                    if ui.button("<").clicked() { step_viz = -1; }
+                    let vnum = format!("{}/16", self.mesh.current().id);
+                    ui.caption(&vnum);
+                    if ui.button(">").clicked() { step_viz = 1; }
+                }
+                if loaded && ui.button("Edit Tags").clicked() {
+                    edit_album = true;
+                }
+            });
+
+            if viz_on {
+                let cur = self.mesh.current();
+                let st = if playing { "Live · click to cycle" } else { "Paused · press Play to animate" };
+                ui.caption(&format!("{} — {}", cur.name, st));
+            }
+            ui.space(6.0);
+
+            // Hero stage: 3D Viz when enabled, album art ONLY when disabled
+            let deck_h = 132.0;
+            let hero_h = (ui.available_height() - deck_h).max(160.0);
+            let hr = ui.allocate_response(vec2(inner_w, hero_h), Sense::Click);
+            if viz_on {
+                self.mesh.draw(ui, hr.rect, playing);
+                if hr.clicked { step_viz = 1; }
+                else if hr.secondary_clicked { step_viz = -1; }
+            } else {
+                let side = (hero_h - 12.0).min(inner_w - 16.0).clamp(120.0, 440.0);
+                let art = rect(hr.rect.center().x - side / 2.0, hr.rect.center().y - side / 2.0, side, side);
+                let (sc, fill) = (ui.surface.secondary_color(), ui.surface.fill_color());
+                let mut p = ui.painter();
+                p.fill(art.expand2(vec2(8.0, 8.0)), Corner::Radius(24.0), Color::BLACK.alpha(0.22));
+                match cover {
+                    Some(img) => p.image(art, Corner::Radius(18.0), img, rect(0.0, 0.0, 1.0, 1.0), Color::WHITE),
+                    None => {
+                        p.fill(art, Corner::Radius(18.0), fill);
+                        p.icon(art.center(), (side * 0.28).min(64.0), Icon::Music, sc);
+                    }
+                }
+            }
+
+            ui.space(10.0);
+
+            // Integrated playback & timeline deck
+            ui.add_enabled(loaded, |ui| {
+                let mut v = slider_display_pos(pos, total, inner_w, scrub);
+                let sr = ui.add(Slider::new(&mut v, 0.0..=total.max(1.0)).width(inner_w));
+                ui.ctx.access_label(sr.id, "Position");
+                if sr.changed { scrub = Some(v); }
+                if scrub.is_some() && !sr.held { seek_to = scrub.take(); }
+
+                // Time display row: elapsed | % & remaining | total
+                ui.horizontal(|ui| {
+                    let el = ui.layout_text(&fmt(scrub.unwrap_or(pos)), &TextStyle::new(12.0));
+                    let tot = ui.layout_text(&fmt(total), &TextStyle::new(12.0));
+                    let mid_txt = if loaded {
+                        format!("{:.0}% · {} left at {speed}x", prog * 100.0, fmt(time_left))
+                    } else {
+                        String::new()
+                    };
+                    let mid = ui.layout_text(&mid_txt, &TextStyle::new(12.0));
+                    let sc = ui.surface.secondary_color();
+                    let row = ui.allocate_response(vec2(inner_w, 18.0), Sense::Hover);
+                    let mut p = ui.painter();
+                    p.text(vec2(row.rect.min.x, row.rect.min.y), &el, sc);
+                    p.text(vec2(row.rect.center().x - mid.size.x / 2.0, row.rect.min.y), &mid, sc);
+                    p.text(vec2(row.rect.max.x - tot.size.x, row.rect.min.y), &tot, sc);
+                });
+
+                ui.space(8.0);
+
+                // Controls row: Mute+Volume | Transport | EQ + Playback Settings + Mini
+                ui.horizontal(|ui| {
+                    let tc = ui.surface.text_color();
+                    if Self::mute_button(ui, muted, tc) {
+                        toggle_mute = true;
+                    }
+                    let mut vol = self.s.saved.volume;
+                    let vr = ui.add(Slider::new(&mut vol, 0.0..=1.0).width(78.0));
+                    ui.ctx.access_label(vr.id, "Volume");
+                    if vr.changed { vol_change = Some(vol); }
+                    if vr.released { vol_rel = true; }
+                    ui.caption(&format!("{:.0}%", vol * 100.0));
+
+                    let left_gap = ((inner_w - 500.0) / 2.0).max(8.0);
+                    ui.allocate_response(vec2(left_gap, 1.0), Sense::Hover);
+
+                    if ui.icon_button(Icon::Backward).clicked() { prev = true; }
+                    if ui.button(&format!("-{seek_step}")).clicked() { skip = -(seek_step as f32); }
+                    if ui.add(Button::new(if playing { "Pause" } else { "Play" }).prominent()).clicked() {
+                        toggle = true;
+                    }
+                    if ui.button(&format!("+{seek_step}")).clicked() { skip = seek_step as f32; }
+                    if ui.icon_button(Icon::Forward).clicked() { next = true; }
+
+                    let right_gap = ((inner_w - 500.0) / 2.0).max(8.0);
+                    ui.allocate_response(vec2(right_gap, 1.0), Sense::Hover);
+
+                    let eq_btn = if self.s.saved.eq.enabled { Button::new("EQ").prominent() } else { Button::new("EQ") };
+                    if ui.add(eq_btn).clicked() { toggle_eq = true; }
+                    let pb_label = if let Some(m) = self.s.sleep_minutes {
+                        format!("{speed}x · {m}m")
+                    } else {
+                        format!("{speed}x ▾")
+                    };
+                    let pb_btn = if self.playback_menu_open { Button::new(&pb_label).prominent() } else { Button::new(&pb_label) };
+                    if ui.add(pb_btn).clicked() {
+                        toggle_pb_menu = true;
+                    }
+                    if ui.icon_button(Icon::Window).clicked() { go_mini = true; }
+                });
+            });
+        });
+
+        // Right Playlist & Bookmarks panel
+        Panel::new("np-side", side_rect).corner(Corner::Radius(20.0)).padding(14.0).show(ctx, |ui| {
+            let sw = ui.available_width();
+            if let Some(e) = self.s.entry.clone() {
+                let mut tab = self.np_right_tab;
+                let pl_lbl = format!("Playlist ({})", e.tracks.len());
+                let bm_lbl = format!("Bookmarks ({})", self.s.book.bookmarks.len());
+                if ui.segmented(&mut tab, &[pl_lbl.as_str(), bm_lbl.as_str()]).changed {
+                    self.np_right_tab = tab;
+                }
+                ui.space(6.0);
+                let cur_idx = self.s.book.index;
+                if self.np_right_tab == 0 {
+                    let list_h = ui.available_height().max(96.0);
+                    ScrollArea::new().height(list_h).show_rows(ui, 36.0, e.tracks.len(), |ui, range| {
+                        for i in range {
+                            let t = &e.tracks[i];
+                            let r = ui.allocate_response(vec2(sw, 36.0), Sense::Click);
+                            let name = ellipsize(ui, &format!("{}. {}", i + 1, t.title), &TextStyle::new(13.0), (sw - 72.0).max(40.0));
+                            let d = ui.layout_text(&fmt(t.dur), &TextStyle::new(11.5));
+                            let (tc, sc) = (ui.surface.text_color(), ui.surface.secondary_color());
+                            let mut p = ui.painter();
+                            if i == cur_idx {
+                                p.fill(r.rect, Corner::Radius(8.0), acc.alpha(0.22));
+                            } else if r.hovered {
+                                p.fill(r.rect, Corner::Radius(8.0), tc.alpha(0.07));
+                            }
+                            p.text(vec2(r.rect.min.x + 10.0, r.rect.center().y - name.size.y / 2.0), &name, if i == cur_idx { acc } else { tc });
+                            p.text(vec2(r.rect.max.x - 10.0 - d.size.x, r.rect.center().y - d.size.y / 2.0), &d, sc);
+                            if r.secondary_clicked { edit_tr = Some(i); }
+                            if r.clicked { goto = Some(i); }
+                        }
+                    });
+                } else {
+                    if ui.button("Add bookmark").clicked() {
+                        add_bm = true;
+                    }
+                    ui.space(4.0);
+                    if self.s.book.bookmarks.is_empty() {
+                        ui.caption("No bookmarks yet.");
+                    } else {
+                        let list_h = ui.available_height().max(80.0);
+                        ScrollArea::new().id("np_bm_scroll").height(list_h).show(ui, |ui| {
+                            for (i, b) in self.s.book.bookmarks.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    if ui.button("Go").clicked() { seek_bm = Some(i); }
+                                    let note_w = (ui.available_width() - 36.0).max(40.0);
+                                    let l = ellipsize(ui, &b.note, &TextStyle::new(12.5), note_w);
+                                    let r = ui.allocate_response(vec2(note_w, 28.0), Sense::Hover);
+                                    let sc = ui.surface.secondary_color();
+                                    ui.painter().text(vec2(r.rect.min.x, r.rect.center().y - l.size.y / 2.0), &l, sc);
+                                    if ui.icon_button(Icon::Trash).clicked() { del_bm = Some(i); }
+                                });
+                            }
+                        });
+                    }
+                }
+            } else {
+                ui.strong("Playlist");
+                ui.space(8.0);
+                ui.secondary("Open an album or audio file to see its tracks here.");
+            }
+        });
+
+        // YouTube-style Playback Settings popover inside Now Playing
+        if self.playback_menu_open {
+            let pop_w = 344.0_f32.min(stage_rect.width() - 24.0);
+            let pop_h = 224.0;
+            let pop_rect = rect(
+                (stage_rect.max.x - 16.0 - pop_w).max(stage_rect.min.x + 12.0),
+                (stage_rect.max.y - 68.0 - pop_h).max(stage_rect.min.y + 12.0),
+                pop_w,
+                pop_h,
+            );
+            Panel::new("pb-menu", pop_rect).corner(Corner::Radius(16.0)).padding(14.0).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong("Playback settings");
+                    let gap = (ui.available_width() - 166.0).max(8.0);
+                    ui.allocate_response(vec2(gap, 1.0), Sense::Hover);
+                    if ui.icon_button(Icon::Close).clicked() {
+                        toggle_pb_menu = true;
+                    }
+                });
+                ui.space(6.0);
+                ui.caption("Playback speed");
+                let mut sp_idx = SPEEDS.iter().position(|s| (*s - speed).abs() < 0.01).unwrap_or(2);
+                if ui.segmented(&mut sp_idx, &["0.5x", "0.75x", "1x", "1.25x", "1.5x", "1.75x", "2x"]).changed {
+                    speed_pick = Some(SPEEDS[sp_idx]);
+                }
+                ui.space(8.0);
+                ui.caption("Seek forward / backward");
+                let mut sk_idx = SEEK_STEPS.iter().position(|&s| s == seek_step).unwrap_or(4);
+                if ui.segmented(&mut sk_idx, &["5s", "10s", "15s", "20s", "30s"]).changed {
+                    seek_step_pick = Some(SEEK_STEPS[sk_idx]);
+                }
+                ui.space(8.0);
+                ui.caption("Sleep timer");
+                let mut sl_idx = match self.s.sleep_minutes {
+                    Some(15) => 1,
+                    Some(30) => 2,
+                    Some(60) => 3,
+                    _ => 0,
+                };
+                if ui.segmented(&mut sl_idx, &["Off", "15m", "30m", "60m"]).changed {
+                    sleep_pick = Some([None, Some(15), Some(30), Some(60)][sl_idx]);
+                }
+            });
         }
+
+        self.scrub = scrub;
+        if toggle_viz {
+            self.s.saved.viz_enabled = !self.s.saved.viz_enabled;
+            self.s.persist_state();
+        }
+        if step_viz != 0 { self.mesh.step(step_viz); }
+        if toggle_eq { self.eq_ui.open = !self.eq_ui.open; }
+        if toggle_pb_menu { self.playback_menu_open = !self.playback_menu_open; }
+        if edit_album {
+            if let Some(id) = cur_id { self.edit_album(&id); }
+        }
+        if let Some(i) = edit_tr {
+            if let Some(id) = self.s.entry.as_ref().map(|e| e.id.clone()) {
+                self.edit_track(&id, i);
+            }
+        }
+        if toggle { self.s.toggle(); }
+        if prev { self.s.prev_track(); }
+        if next { self.s.next_track(); }
+        if skip != 0.0 { self.s.skip(skip); }
+        if let Some(t) = seek_to { self.s.seek_to(t); }
+        if toggle_mute { self.s.toggle_mute(); }
+        if let Some(v) = vol_change { self.s.set_volume(v); }
+        if vol_rel { self.s.persist_state(); }
+        if let Some(s) = speed_pick { self.s.set_speed(s); }
+        if let Some(st) = seek_step_pick { self.s.set_seek_secs(st); }
+        if let Some(m) = sleep_pick { self.s.set_sleep(m); }
+        if let Some(i) = goto { self.s.goto_track(i); }
+        if add_bm { self.s.add_bookmark(); }
+        if let Some(i) = seek_bm { self.s.go_bookmark(i); }
+        if let Some(i) = del_bm { self.s.del_bookmark(i); }
+        if go_mini { self.enter_mini(); }
+    }
+
+    fn read_along_view(&mut self, ctx: &mut Context, area: Rect) {
+        Panel::new("readalong", area).corner(Corner::Radius(20.0)).padding(16.0).show(ctx, |ui| {
+            let book_cover = self.s.entry.as_ref().and_then(|e| self.covers.get(&e.id).copied().flatten());
+            let book_title = self.s.entry.as_ref().map(|e| e.title.clone()).unwrap_or_else(|| "Read Along".into());
+            ui.horizontal(|ui| {
+                match book_cover {
+                    Some(img) => { ui.image(img, vec2(40.0, 40.0), Corner::Radius(8.0)); }
+                    None => {
+                        let r = ui.allocate_response(vec2(40.0, 40.0), Sense::Hover);
+                        let (sc, fill) = (ui.surface.secondary_color(), ui.surface.fill_color());
+                        let mut p = ui.painter();
+                        p.fill(r.rect, Corner::Radius(8.0), fill);
+                        p.icon(r.rect.center(), 18.0, Icon::Eye, sc);
+                    }
+                }
+                ui.space(6.0);
+                ui.heading(&book_title);
+            });
+            ui.space(4.0);
+            if let Some((key, title, dur)) = self.s.ra_info() {
+                let (pos, status) = (self.s.pos(), self.s.transcription_status());
+                let acc = accent_color(self.accent());
+                for act in self.ra.show(ui, &key, &title, pos, dur, &status, acc) {
+                    self.s.apply_ra(act);
+                }
+            } else {
+                ui.space(24.0);
+                ui.secondary("Open an audiobook to start reading along.");
+            }
+        });
     }
 
     fn settings(&mut self, ui: &mut Ui) {
@@ -1674,6 +2070,12 @@ impl Narrator {
                 ui.ctx.access_label(r.id, "Volume");
                 if r.changed { self.s.set_volume(v); }
                 if r.released { self.s.persist_state(); }
+                ui.space(8.0);
+                ui.secondary("Seek forward / backward step");
+                let mut sk_idx = SEEK_STEPS.iter().position(|&s| s == self.s.saved.seek_secs).unwrap_or(4);
+                if ui.segmented(&mut sk_idx, &["5s", "10s", "15s", "20s", "30s"]).changed {
+                    self.s.set_seek_secs(SEEK_STEPS[sk_idx]);
+                }
             });
             ui.space(12.0);
             section(ui, "Updates", |ui| {
@@ -1825,7 +2227,7 @@ impl Narrator {
                         ui.subheading("Narrator 3.0");
                         ui.secondary(&format!("Version {}", env!("CARGO_PKG_VERSION")));
                         ui.space(4.0);
-                        ui.label("A modern glassmorphic desktop audiobook player, Whisper read-along transcriber, and vocabulary trainer built in Rust.");
+                        ui.label("A modern glassmorphic desktop audiobook player with 3D visualizations and offline Whisper read-along transcription built in Rust.");
                         ui.space(6.0);
                         ui.horizontal(|ui| {
                             if ui.link("Website").clicked() { let _ = open_url(updater::WEBSITE_URL); }
@@ -1860,6 +2262,10 @@ impl Narrator {
         let (pos, total) = (self.s.pos(), self.s.total.unwrap_or(0.0));
         let playing = self.s.is_playing();
         let speed = self.s.effective_speed();
+        let seek_step = self.s.saved.seek_secs;
+        let muted = self.s.is_muted();
+        let show_edit = loaded && self.nav != V_READ_ALONG;
+        let cur_id = self.s.entry.as_ref().map(|e| e.id.clone());
         let (title, chapter, cover) = match &self.s.entry {
             Some(e) => (
                 e.title.clone(),
@@ -1870,9 +2276,9 @@ impl Narrator {
         };
         let (mut toggle, mut prev, mut next, mut skip) = (false, false, false, 0.0f32);
         let (mut seek_to, mut scrub, mut speed_pick) = (None, self.scrub, None);
-        let (mut toggle_eq, mut toggle_ra, mut toggle_viz, mut toggle_queue, mut go_mini) =
-            (false, false, false, false, false);
-        let (eq_on, ra_on, viz_on) = (self.s.saved.eq.enabled, self.ra.open, self.nav == V_VIZ);
+        let (mut toggle_eq, mut open_np, mut go_mini, mut edit_cur) = (false, false, false, false);
+        let (mut toggle_mute, mut vol_change, mut vol_rel) = (false, None::<f32>, false);
+        let eq_on = self.s.saved.eq.enabled;
 
         Panel::new("player", bar).corner(Corner::Radius(24.0)).padding(14.0).show(ctx, |ui| {
             ui.add_enabled(loaded, |ui| {
@@ -1881,7 +2287,7 @@ impl Narrator {
                     match cover {
                         Some(img) => {
                             if ui.image(img, thumb, Corner::Radius(10.0)).clicked {
-                                toggle_queue = true;
+                                open_np = true;
                             }
                         }
                         None => {
@@ -1891,11 +2297,11 @@ impl Narrator {
                             p.fill(r.rect, Corner::Radius(10.0), fill);
                             p.icon(r.rect.center(), 20.0, Icon::Music, sc);
                             if r.clicked {
-                                toggle_queue = true;
+                                open_np = true;
                             }
                         }
                     }
-                    let tw = (ui.available_width() - 340.0).max(60.0);
+                    let tw = (ui.available_width() - 320.0).max(60.0);
                     let t1 = ellipsize(ui, &title, &TextStyle::new(14.5).weight(Weight::Semibold), tw);
                     let t2 = ellipsize(ui, &chapter, &TextStyle::new(12.5), tw);
                     let (tc, sc) = (ui.surface.text_color(), ui.surface.secondary_color());
@@ -1904,31 +2310,38 @@ impl Narrator {
                     p.text(vec2(r.rect.min.x, r.rect.min.y + 3.0), &t1, tc);
                     p.text(vec2(r.rect.min.x, r.rect.min.y + 24.0), &t2, sc);
                     if ui.icon_button(Icon::Backward).clicked() { prev = true }
-                    if ui.button("-30").clicked() { skip = -30.0 }
+                    if ui.button(&format!("-{seek_step}")).clicked() { skip = -(seek_step as f32) }
                     if ui.icon_button(if playing { Icon::Pause } else { Icon::Play }).clicked() { toggle = true }
-                    if ui.button("+30").clicked() { skip = 30.0 }
+                    if ui.button(&format!("+{seek_step}")).clicked() { skip = seek_step as f32 }
                     if ui.icon_button(Icon::Forward).clicked() { next = true }
                     if ui.icon_button(Icon::Window).clicked() { go_mini = true }
                 });
                 ui.horizontal(|ui| {
                     ui.caption(&fmt(scrub.unwrap_or(pos)));
-                    let w = (ui.available_width() - 360.0).max(80.0);
+                    let right_controls = if show_edit { 326.0 } else { 250.0 };
+                    let w = (ui.available_width() - right_controls).max(80.0);
                     let mut v = slider_display_pos(pos, total, w, scrub);
                     let r = ui.add(Slider::new(&mut v, 0.0..=total.max(1.0)).width(w));
                     ui.ctx.access_label(r.id, "Position");
                     if r.changed { scrub = Some(v); }
                     if scrub.is_some() && !r.held { seek_to = scrub.take(); }
                     ui.caption(&fmt(total));
+                    let tc = ui.surface.text_color();
+                    if Self::mute_button(ui, muted, tc) {
+                        toggle_mute = true;
+                    }
+                    let mut vol = self.s.saved.volume;
+                    let vr = ui.add(Slider::new(&mut vol, 0.0..=1.0).width(68.0));
+                    ui.ctx.access_label(vr.id, "Volume");
+                    if vr.changed { vol_change = Some(vol); }
+                    if vr.released { vol_rel = true; }
                     let next_speed = SPEEDS.iter().copied().find(|s| *s > speed + 0.01).unwrap_or(SPEEDS[0]);
                     if ui.button(&format!("{speed}x")).clicked() { speed_pick = Some(next_speed); }
                     if ui.add(if eq_on { Button::new("EQ").prominent() } else { Button::new("EQ") }).clicked() {
                         toggle_eq = true;
                     }
-                    if ui.add(if ra_on { Button::new("Read-along").prominent() } else { Button::new("Read-along") }).clicked() {
-                        toggle_ra = true;
-                    }
-                    if ui.add(if viz_on { Button::new("3D").prominent() } else { Button::new("3D") }).clicked() {
-                        toggle_viz = true;
+                    if show_edit && ui.button("Edit").clicked() {
+                        edit_cur = true;
                     }
                 });
             });
@@ -1940,18 +2353,14 @@ impl Narrator {
         if next { self.s.next_track() }
         if skip != 0.0 { self.s.skip(skip) }
         if let Some(t) = seek_to { self.s.seek_to(t) }
+        if toggle_mute { self.s.toggle_mute() }
+        if let Some(v) = vol_change { self.s.set_volume(v) }
+        if vol_rel { self.s.persist_state() }
         if let Some(v) = speed_pick { self.s.set_speed(v) }
         if toggle_eq { self.eq_ui.open = !self.eq_ui.open }
-        if toggle_queue { self.queue_open = !self.queue_open }
-        if toggle_ra {
-            self.ra.open = !self.ra.open;
-            if self.ra.open {
-                self.s.read_along_opened();
-            }
-        }
-        if toggle_viz {
-            self.ra.open = false;
-            self.nav = if self.nav == V_VIZ { V_ARTISTS } else { V_VIZ };
+        if open_np { self.nav = V_NOW_PLAYING }
+        if edit_cur {
+            if let Some(id) = cur_id { self.edit_album(&id); }
         }
         if go_mini { self.enter_mini() }
     }
@@ -2112,7 +2521,11 @@ impl App for Narrator {
             }
             self.backs.get(&e.id).copied().flatten()
         });
-        let viz_visible = if self.mini.want { self.mini_viz } else { self.nav == V_VIZ };
+        let viz_visible = if self.mini.want {
+            self.mini_viz
+        } else {
+            self.nav == V_NOW_PLAYING && self.s.saved.viz_enabled
+        };
         ctx.quality = if viz_visible { Quality::Auto } else { Quality::Reduced };
         paint_backdrop(ctx, back, self.s.saved.theme);
 
@@ -2137,7 +2550,7 @@ impl App for Narrator {
         } else {
             self.viz.release(ctx);
             if playing {
-                if self.ra.open {
+                if self.nav == V_READ_ALONG {
                     ctx.request_repaint_after(Duration::from_millis(120));
                 } else {
                     let frac = self.s.pos().fract().max(0.0);
@@ -2154,58 +2567,45 @@ impl App for Narrator {
         }
 
         let screen = ctx.screen;
-        let full_w = screen.width() - 2.0 * MARGIN;
-        let top_rect = rect(MARGIN, MARGIN, full_w, TOP_H);
-        let bar_rect = rect(MARGIN, screen.height() - MARGIN - BAR_H, full_w, BAR_H);
-        let body_y = top_rect.max.y + MARGIN;
+        let side_rect = rect(MARGIN, MARGIN, SIDEBAR_W, (screen.height() - 2.0 * MARGIN).max(200.0));
+        let rx = side_rect.max.x + MARGIN;
+        let right_w = (screen.width() - rx - MARGIN).max(360.0);
+
+        self.sidebar(ctx, side_rect);
+
+        if self.nav == V_NOW_PLAYING {
+            let np_rect = rect(rx, MARGIN, right_w, (screen.height() - 2.0 * MARGIN).max(240.0));
+            self.now_playing_view(ctx, np_rect);
+            self.windows(ctx);
+            self.shortcuts(ctx);
+            return;
+        }
+
+        let has_search = matches!(self.nav, V_ALBUMS | V_ARTISTS | V_GENRES | V_FOLDERS);
+        let bar_rect = rect(rx, screen.height() - MARGIN - BAR_H, right_w, BAR_H);
+        let body_y = if has_search {
+            let search_rect = rect(rx, MARGIN, right_w, SEARCH_H);
+            self.search_header(ctx, search_rect);
+            search_rect.max.y + MARGIN
+        } else {
+            MARGIN
+        };
         let body_h = (bar_rect.min.y - body_y - MARGIN).max(160.0);
 
-        self.top_bar(ctx, top_rect);
+        let show_queue = has_search && self.queue_open && self.s.entry.is_some();
+        let main_w = if show_queue { (right_w - QUEUE_W - MARGIN).max(260.0) } else { right_w };
+        let main_rect = rect(rx, body_y, main_w, body_h);
 
-        let show_queue = self.queue_open && self.s.entry.is_some() && !self.ra.open && self.nav != V_VIZ;
-        let main_w = if show_queue { (full_w - QUEUE_W - MARGIN).max(260.0) } else { full_w };
-        let main_rect = rect(MARGIN, body_y, main_w, body_h);
-
-        if self.ra.open {
-            Panel::new("readalong", main_rect).corner(Corner::Radius(20.0)).padding(16.0).show(ctx, |ui| {
-                if let Some((key, title, dur, saved)) = self.s.ra_info() {
-                    let (pos, status) = (self.s.pos(), self.s.transcription_status());
-                    let acc = accent_color(self.accent());
-                    for act in self.ra.show(ui, &key, &title, pos, dur, &status, &saved, acc) {
-                        match act {
-                            RaAct::Close => self.ra.open = false,
-                            other => self.s.apply_ra(other),
-                        }
-                    }
-                } else {
-                    ui.secondary("Open a book to start reading along.");
-                }
-            });
-        } else {
-            match self.nav {
-                V_ARTISTS => self.split_group_view(ctx, main_rect, true),
-                V_GENRES => self.split_group_view(ctx, main_rect, false),
-                V_ALBUMS => self.albums_view(ctx, main_rect),
-                V_FOLDERS => self.folders_view(ctx, main_rect),
-                V_VOCAB => {
-                    Panel::new("vocab", main_rect).corner(Corner::Radius(20.0)).padding(16.0).show(ctx, |ui| {
-                        let acc = accent_color(self.accent());
-                        let allow_keys = !self.eq_ui.open && !self.tag.open;
-                        for a in vocab_view::show(ui, &self.s.vocab, &mut self.vocab_ui, acc, allow_keys) {
-                            self.s.voc_act(a);
-                        }
-                    });
-                }
-                V_VIZ => {
-                    Panel::new("viz", main_rect).corner(Corner::Radius(20.0)).padding(16.0).show(ctx, |ui| {
-                        self.visualizer(ui);
-                    });
-                }
-                _ => {
-                    Panel::new("settings", main_rect).corner(Corner::Radius(20.0)).padding(16.0).show(ctx, |ui| {
-                        self.settings(ui);
-                    });
-                }
+        match self.nav {
+            V_ARTISTS => self.split_group_view(ctx, main_rect, true),
+            V_GENRES => self.split_group_view(ctx, main_rect, false),
+            V_ALBUMS => self.albums_view(ctx, main_rect),
+            V_FOLDERS => self.folders_view(ctx, main_rect),
+            V_READ_ALONG => self.read_along_view(ctx, main_rect),
+            _ => {
+                Panel::new("settings", main_rect).corner(Corner::Radius(20.0)).padding(16.0).show(ctx, |ui| {
+                    self.settings(ui);
+                });
             }
         }
 

@@ -23,8 +23,6 @@
 #[path = "../src/transcribe.rs"] mod transcribe;
 #[path = "../src/updater.rs"] mod updater;
 #[path = "../src/viz.rs"] mod viz;
-#[path = "../src/vocab.rs"] mod vocab;
-#[path = "../src/vocab_view.rs"] mod vocab_view;
 #[path = "../src/window.rs"] mod window;
 
 use rust_glass::headless::Headless;
@@ -95,12 +93,6 @@ fn main() -> Result<(), String> {
         println!("eq: {:?}", app.eq_gains());
         dump(&hl, w, h, "/tmp/i4.ppm");
         return Ok(());
-    }
-    if a.len() >= 6 {
-        let before = app.vocab_count();
-        click(&mut hl, &mut app, a[4], a[5]);
-        println!("vocab items: {} -> {}", before, app.vocab_count());
-        dump(&hl, w, h, "/tmp/i3.ppm");
     }
     Ok(())
 }

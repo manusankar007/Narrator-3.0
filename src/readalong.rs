@@ -4,7 +4,7 @@
 //! rust-glass has no wrapped, per-word clickable text, so the words are laid out here: each word is
 //! measured, wrapped into lines, painted, and the pointer is hit-tested against the word rectangles.
 use crate::{
-    kit::{BAR_H, MARGIN, ellipsize},
+    kit::ellipsize,
     theme::contrast_text,
     transcribe::{self, Status, Transcript},
 };
@@ -17,11 +17,9 @@ use std::rc::Rc;
 
 pub enum RaAct {
     Seek(f32),
-    Save { text: String, context: String, t0: f32, t1: f32 },
     PlayPhrase(f32, f32),
     Transcribe,
     Cancel,
-    Close,
 }
 
 pub struct ReadAlong {
@@ -145,13 +143,11 @@ impl ReadAlong {
         pos: f32,
         dur: f32,
         st: &Status,
-        saved: &[(f32, f32)],
         acc: Color,
     ) -> Vec<RaAct> {
         let mut acts = Vec::new();
         self.sync(key, st);
 
-        ui.heading("Read-along");
         let tw = ui.available_width();
         let tl = ellipsize(ui, title, &TextStyle::new(13.0), tw);
         let r = ui.allocate_response(vec2(tw, tl.size.y), Sense::Hover);
@@ -173,9 +169,6 @@ impl ReadAlong {
             }
             if self.browsing && ui.button("Follow audio").clicked() {
                 self.browsing = false;
-            }
-            if ui.button("Close").clicked() {
-                acts.push(RaAct::Close);
             }
         });
 
@@ -229,14 +222,6 @@ impl ReadAlong {
             let r = ui.allocate_response(vec2(w, q.size.y), Sense::Hover);
             ui.painter().text(r.rect.min, &q, acc);
             ui.horizontal(|ui| {
-                if !text.is_empty() && ui.add(Button::new("Save").prominent()).clicked() {
-                    acts.push(RaAct::Save {
-                        text: text.clone(),
-                        context: clean(&self.tr.words[sa..=sb]),
-                        t0: self.tr.words[a].0,
-                        t1: self.tr.words[b].1,
-                    });
-                }
                 if ui.button("Play").clicked() {
                     acts.push(RaAct::PlayPhrase((self.tr.words[a].0 - 0.2).max(0.0), self.tr.words[b].1 + 0.2));
                 }
@@ -255,7 +240,7 @@ impl ReadAlong {
 
         // ---- the text block ----
         let avail_w = ui.available_width();
-        let block_h = (ui.available_height() - (BAR_H + 2.0 * MARGIN)).max(120.0);
+        let block_h = (ui.available_height() - 12.0).max(120.0);
         let resp = ui.allocate_response(vec2(avail_w, block_h), Sense::Click);
         let col_w = avail_w.min(780.0);
         let left = resp.rect.min.x + (avail_w - col_w) / 2.0;
@@ -329,10 +314,9 @@ impl ReadAlong {
 
         let (strong, weak) = (ui.surface.text_color(), ui.surface.secondary_color());
         let on_acc = contrast_text(acc);
-        // Pass 1: selection, current-word and saved-phrase marks behind the text.
+        // Pass 1: selection and current-word marks behind the text.
         let mut p = ui.painter();
         for (wi, r, _, _) in &placed {
-            let (t0, t1, _) = &self.tr.words[*wi];
             let in_sel = self.sel.is_some_and(|(x, y)| *wi >= x.min(y) && *wi <= x.max(y));
             let pad = vec2(space / 2.0, 2.0);
             if in_sel {
@@ -340,9 +324,6 @@ impl ReadAlong {
             }
             if Some(*wi) == hl {
                 p.fill(r.expand2(pad), Corner::Radius(5.0), acc.alpha(0.75));
-            }
-            if saved.iter().any(|(s0, s1)| *t0 < *s1 && *t1 > *s0) {
-                p.line(vec2(r.min.x, r.max.y - 1.0), vec2(r.max.x, r.max.y - 1.0), 1.5, acc);
             }
         }
         // Pass 2: the words themselves.

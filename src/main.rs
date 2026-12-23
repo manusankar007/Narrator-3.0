@@ -24,9 +24,7 @@ mod theme;
 mod transcribe;
 mod updater;
 mod viz;
-mod vocab;
 mod window;
-mod vocab_view;
 
 use rust_glass::prelude::*;
 
