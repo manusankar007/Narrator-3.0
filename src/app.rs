@@ -603,7 +603,7 @@ impl Narrator {
                     let step = self.s.saved.seek_secs;
                     if ui.icon_button(Icon::Backward).clicked() { prev = true }
                     if ui.button(&format!("-{step}")).clicked() { skip = -(step as f32) }
-                    if ui.icon_button(if playing { Icon::Pause } else { Icon::Play }).clicked() { toggle = true }
+                    if Self::play_pause_button(ui, playing, 40.0) { toggle = true }
                     if ui.button(&format!("+{step}")).clicked() { skip = step as f32 }
                     if ui.icon_button(Icon::Forward).clicked() { next = true }
                 });
@@ -757,6 +757,37 @@ impl Narrator {
     }
 
     // ---- sidebar & search header ----
+
+    fn play_pause_button(ui: &mut Ui, playing: bool, size: f32) -> bool {
+        let r = ui.allocate_response(vec2(size, size), Sense::Click);
+        let c = r.rect.center();
+        let outer = if r.hovered {
+            Color::rgb(0.114, 0.176, 0.247)
+        } else {
+            Color::rgb(0.078, 0.129, 0.180)
+        };
+        let inner_d = size * 0.62;
+        let inner = if r.hovered {
+            Color::rgb(0.043, 0.086, 0.129)
+        } else {
+            Color::rgb(0.031, 0.067, 0.102)
+        };
+        let icon_pos = if playing { c } else { vec2(c.x + size * 0.03, c.y) };
+        let mut p = ui.painter();
+        p.fill(r.rect, Corner::Radius(size * 0.5), outer);
+        p.fill(
+            rect(c.x - inner_d * 0.5, c.y - inner_d * 0.5, inner_d, inner_d),
+            Corner::Radius(inner_d * 0.5),
+            inner,
+        );
+        p.icon(
+            icon_pos,
+            size * 0.34,
+            if playing { Icon::Pause } else { Icon::Play },
+            Color::WHITE,
+        );
+        r.clicked
+    }
 
     fn mute_button(ui: &mut Ui, muted: bool, color: Color) -> bool {
         let r = ui.allocate_response(vec2(28.0, 28.0), Sense::Click);
@@ -1728,7 +1759,7 @@ impl Narrator {
             ui.space(6.0);
 
             // Hero stage: 3D Viz when enabled, album art ONLY when disabled
-            let deck_h = 166.0;
+            let deck_h = 204.0;
             let hero_h = (ui.available_height() - deck_h).max(160.0);
             let hr = ui.allocate_response(vec2(inner_w, hero_h), Sense::Click);
             if viz_on {
@@ -1736,7 +1767,7 @@ impl Narrator {
                 if hr.clicked { step_viz = 1; }
                 else if hr.secondary_clicked { step_viz = -1; }
             } else {
-                let side = (hero_h - 12.0).min(inner_w - 16.0).clamp(120.0, 420.0);
+                let side = (hero_h - 16.0).min(inner_w - 16.0).clamp(120.0, 400.0);
                 let art = rect(hr.rect.center().x - side / 2.0, hr.rect.center().y - side / 2.0, side, side);
                 let (sc, fill) = (ui.surface.secondary_color(), ui.surface.fill_color());
                 let mut p = ui.painter();
@@ -1750,7 +1781,7 @@ impl Narrator {
                 }
             }
 
-            ui.space(10.0);
+            ui.space(12.0);
 
             // Integrated playback & timeline deck
             ui.add_enabled(loaded, |ui| {
@@ -1778,36 +1809,44 @@ impl Narrator {
                     p.text(vec2(row.rect.max.x - tot.size.x, row.rect.min.y), &tot, sc);
                 });
 
-                ui.space(8.0);
+                ui.space(10.0);
 
-                // Row 1: Centered primary transport controls
+                // Row 1: Centered primary transport with concentric Play/Pause button
                 ui.horizontal_centered(|ui| {
                     if ui.icon_button(Icon::Backward).clicked() { prev = true; }
+                    ui.space(4.0);
                     if ui.button(&format!("-{seek_step}")).clicked() { skip = -(seek_step as f32); }
-                    if ui.add(Button::new(if playing { "Pause" } else { "Play" }).prominent()).clicked() {
-                        toggle = true;
-                    }
+                    ui.space(6.0);
+                    if Self::play_pause_button(ui, playing, 56.0) { toggle = true; }
+                    ui.space(6.0);
                     if ui.button(&format!("+{seek_step}")).clicked() { skip = seek_step as f32; }
+                    ui.space(4.0);
                     if ui.icon_button(Icon::Forward).clicked() { next = true; }
                 });
 
-                ui.space(6.0);
+                ui.space(10.0);
 
-                // Row 2: Mute + Volume (left) | EQ + Playback Settings + Mini (right)
-                ui.horizontal(|ui| {
+                // Row 2: Balanced utility dock (Mute/Volume | divider | EQ / Playback / Mini)
+                ui.horizontal_centered(|ui| {
                     let tc = ui.surface.text_color();
                     if Self::mute_button(ui, muted, tc) {
                         toggle_mute = true;
                     }
                     let mut vol = self.s.saved.volume;
-                    let vr = ui.add(Slider::new(&mut vol, 0.0..=1.0).width(96.0));
+                    let vr = ui.add(Slider::new(&mut vol, 0.0..=1.0).width(108.0));
                     ui.ctx.access_label(vr.id, "Volume");
                     if vr.changed { vol_change = Some(vol); }
                     if vr.released { vol_rel = true; }
                     ui.caption(&format!("{:.0}%", vol * 100.0));
 
-                    let gap = (inner_w - 360.0).max(12.0);
-                    ui.allocate_response(vec2(gap, 1.0), Sense::Hover);
+                    let div = ui.allocate_response(vec2(18.0, 22.0), Sense::Hover);
+                    let div_col = tc.alpha(0.18);
+                    ui.painter().line(
+                        vec2(div.rect.center().x, div.rect.min.y + 3.0),
+                        vec2(div.rect.center().x, div.rect.max.y - 3.0),
+                        1.0,
+                        div_col,
+                    );
 
                     let eq_btn = if self.s.saved.eq.enabled { Button::new("EQ").prominent() } else { Button::new("EQ") };
                     if ui.add(eq_btn).clicked() { toggle_eq = true; }
@@ -2314,7 +2353,7 @@ impl Narrator {
                     p.text(vec2(r.rect.min.x, r.rect.min.y + 24.0), &t2, sc);
                     if ui.icon_button(Icon::Backward).clicked() { prev = true }
                     if ui.button(&format!("-{seek_step}")).clicked() { skip = -(seek_step as f32) }
-                    if ui.icon_button(if playing { Icon::Pause } else { Icon::Play }).clicked() { toggle = true }
+                    if Self::play_pause_button(ui, playing, 40.0) { toggle = true }
                     if ui.button(&format!("+{seek_step}")).clicked() { skip = seek_step as f32 }
                     if ui.icon_button(Icon::Forward).clicked() { next = true }
                     if ui.icon_button(Icon::Window).clicked() { go_mini = true }
