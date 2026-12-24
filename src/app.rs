@@ -1609,9 +1609,9 @@ impl Narrator {
             // Reserve a bounded footer so the playlist can scroll above it without
             // colliding with bookmarks at compact window heights.
             let bm_footer_h = if bookmark_count == 0 {
-                76.0
+                96.0
             } else {
-                58.0 + bm_visible_rows as f32 * bm_row_h
+                78.0 + bm_visible_rows as f32 * bm_row_h
             };
             let content_h = ui.available_height();
             let list_h = (content_h - bm_footer_h).max(0.0);
