@@ -1,6 +1,6 @@
 [package]
 name = "narrator"
-version = "0.7.9-glass"
+version = "0.7.10-glass"
 edition = "2024" # rust-glass needs Rust 1.90+; let-chains in its API are edition 2024
 rust-version = "1.90"
 

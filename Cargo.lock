@@ -1882,7 +1882,7 @@ dependencies = [
 
 [[package]]
 name = "narrator"
-version = "0.7.9-glass"
+version = "0.7.10-glass"
 dependencies = [
  "dirs",
  "global-hotkey",

@@ -816,7 +816,8 @@ impl Narrator {
     }
 
     fn sidebar(&mut self, ctx: &mut Context, area: Rect) {
-        let (mut go_nav, mut flip_theme, mut do_restart) = (None, false, None::<RestartPlan>);
+        let (mut go_nav, mut flip_theme, mut do_restart, mut start_drag) =
+            (None, false, None::<RestartPlan>, false);
         let dark = self.s.saved.theme.is_dark();
         let active_nav = self.nav;
         let logo = self.logo;
@@ -828,15 +829,23 @@ impl Narrator {
 
         Panel::new("sidebar", area).corner(Corner::Radius(20.0)).padding(12.0).show(ctx, |ui| {
             let w = ui.available_width();
-            ui.horizontal(|ui| {
-                if let Some(l) = logo {
-                    ui.image(l, vec2(30.0, 30.0), Corner::Radius(7.0));
-                }
-                let nt = ui.layout_text("Narrator", &TextStyle::new(16.0).weight(Weight::Semibold));
-                let tc = ui.surface.text_color();
-                let r = ui.allocate_response(vec2(nt.size.x + 4.0, 30.0), Sense::Hover);
-                ui.painter().text(vec2(r.rect.min.x + 2.0, r.rect.center().y - nt.size.y / 2.0), &nt, tc);
-            });
+            let header = ui.allocate_response(vec2(w, 30.0), Sense::Drag);
+            start_drag = header.pressed;
+            let nt = ui.layout_text("Narrator", &TextStyle::new(16.0).weight(Weight::Semibold));
+            let tc = ui.surface.text_color();
+            let mut p = ui.painter();
+            let text_x = if let Some(l) = logo {
+                let logo_rect = rect(header.rect.min.x, header.rect.min.y, 30.0, 30.0);
+                p.image(logo_rect, Corner::Radius(7.0), l, rect(0.0, 0.0, 1.0, 1.0), Color::WHITE);
+                header.rect.min.x + 42.0
+            } else {
+                header.rect.min.x + 2.0
+            };
+            p.text(
+                vec2(text_x, header.rect.center().y - nt.size.y / 2.0),
+                &nt,
+                tc,
+            );
             ui.space(12.0);
             for (id, label, icon) in [
                 (V_ALBUMS, "Albums", Icon::Grid),
@@ -852,8 +861,10 @@ impl Narrator {
                 ui.space(3.0);
             }
 
-            let bottom_h = if restart_info.is_some() { 126.0 } else { 84.0 };
-            let flex_h = (ui.available_height() - bottom_h).max(8.0);
+            // Keep a little breathing room below the footer so the Settings pill clears
+            // the sidebar's rounded bottom edge on compact/high-scale displays.
+            let bottom_h = if restart_info.is_some() { 138.0 } else { 96.0 };
+            let flex_h = (ui.available_height() - bottom_h).max(0.0);
             ui.space(flex_h);
 
             if let Some((tag, plan)) = &restart_info {
@@ -877,6 +888,12 @@ impl Narrator {
                 go_nav = Some(V_SETTINGS);
             }
         });
+
+        if start_drag {
+            if let Some(win) = &self.win {
+                win.drag_window();
+            }
+        }
 
         if let Some(plan) = do_restart {
             self.apply_update_restart(ctx, &plan);
@@ -1747,8 +1764,11 @@ impl Narrator {
             ui.space(6.0);
 
             // Hero stage: 3D Viz when enabled, album art ONLY when disabled
-            let deck_h = 204.0;
-            let hero_h = (ui.available_height() - deck_h).max(160.0);
+            // The visualizer status row uses extra height. Let its stage contract modestly
+            // at compact window sizes so the complete transport and utility deck stays visible.
+            let deck_h = if viz_on { 220.0 } else { 204.0 };
+            let min_hero_h = if viz_on { 128.0 } else { 160.0 };
+            let hero_h = (ui.available_height() - deck_h).max(min_hero_h);
             let hr = ui.allocate_response(vec2(inner_w, hero_h), Sense::Click);
             if viz_on {
                 self.mesh.draw(ui, hr.rect, playing);

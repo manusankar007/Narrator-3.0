@@ -36,6 +36,11 @@ mod imp {
             self.0.is_maximized() || self.0.fullscreen().is_some()
         }
 
+        /// Begin a native window move from a client-area drag handle.
+        pub fn drag_window(&self) {
+            let _ = self.0.drag_window();
+        }
+
         pub fn snapshot(&self) -> WinInfo {
             let scale = self.0.scale_factor();
             let size = self.0.inner_size().to_logical::<f32>(scale);
@@ -86,6 +91,7 @@ mod imp {
         pub fn is_maximized(&self) -> bool {
             false
         }
+        pub fn drag_window(&self) {}
         pub fn snapshot(&self) -> WinInfo {
             WinInfo::default()
         }
