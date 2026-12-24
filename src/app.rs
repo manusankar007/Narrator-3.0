@@ -603,7 +603,7 @@ impl Narrator {
                     let step = self.s.saved.seek_secs;
                     if ui.icon_button(Icon::Backward).clicked() { prev = true }
                     if ui.button(&format!("-{step}")).clicked() { skip = -(step as f32) }
-                    if Self::play_pause_button(ui, playing, 40.0) { toggle = true }
+                    if Self::play_pause_button(ui, playing, 40.0, accent_color(self.accent())) { toggle = true }
                     if ui.button(&format!("+{step}")).clicked() { skip = step as f32 }
                     if ui.icon_button(Icon::Forward).clicked() { next = true }
                 });
@@ -758,33 +758,21 @@ impl Narrator {
 
     // ---- sidebar & search header ----
 
-    fn play_pause_button(ui: &mut Ui, playing: bool, size: f32) -> bool {
+    fn play_pause_button(ui: &mut Ui, playing: bool, size: f32, accent: Color) -> bool {
         let r = ui.allocate_response(vec2(size, size), Sense::Click);
         let c = r.rect.center();
-        let outer = if r.hovered {
-            Color::rgb(0.114, 0.176, 0.247)
-        } else {
-            Color::rgb(0.078, 0.129, 0.180)
-        };
-        let inner_d = size * 0.62;
-        let inner = if r.hovered {
-            Color::rgb(0.043, 0.086, 0.129)
-        } else {
-            Color::rgb(0.031, 0.067, 0.102)
-        };
         let icon_pos = if playing { c } else { vec2(c.x + size * 0.03, c.y) };
         let mut p = ui.painter();
-        p.fill(r.rect, Corner::Radius(size * 0.5), outer);
         p.fill(
-            rect(c.x - inner_d * 0.5, c.y - inner_d * 0.5, inner_d, inner_d),
-            Corner::Radius(inner_d * 0.5),
-            inner,
+            r.rect,
+            Corner::Radius(size * 0.5),
+            if r.hovered { accent.alpha(0.88) } else { accent },
         );
         p.icon(
             icon_pos,
             size * 0.34,
             if playing { Icon::Pause } else { Icon::Play },
-            Color::WHITE,
+            contrast_text(accent),
         );
         r.clicked
     }
@@ -1817,7 +1805,7 @@ impl Narrator {
                     ui.space(4.0);
                     if ui.button(&format!("-{seek_step}")).clicked() { skip = -(seek_step as f32); }
                     ui.space(6.0);
-                    if Self::play_pause_button(ui, playing, 56.0) { toggle = true; }
+                    if Self::play_pause_button(ui, playing, 56.0, acc) { toggle = true; }
                     ui.space(6.0);
                     if ui.button(&format!("+{seek_step}")).clicked() { skip = seek_step as f32; }
                     ui.space(4.0);
@@ -2307,6 +2295,7 @@ impl Narrator {
         let seek_step = self.s.saved.seek_secs;
         let muted = self.s.is_muted();
         let show_edit = loaded && self.nav != V_READ_ALONG;
+        let acc = accent_color(self.accent());
         let cur_id = self.s.entry.as_ref().map(|e| e.id.clone());
         let (title, chapter, cover) = match &self.s.entry {
             Some(e) => (
@@ -2353,7 +2342,7 @@ impl Narrator {
                     p.text(vec2(r.rect.min.x, r.rect.min.y + 24.0), &t2, sc);
                     if ui.icon_button(Icon::Backward).clicked() { prev = true }
                     if ui.button(&format!("-{seek_step}")).clicked() { skip = -(seek_step as f32) }
-                    if Self::play_pause_button(ui, playing, 40.0) { toggle = true }
+                    if Self::play_pause_button(ui, playing, 40.0, acc) { toggle = true }
                     if ui.button(&format!("+{seek_step}")).clicked() { skip = seek_step as f32 }
                     if ui.icon_button(Icon::Forward).clicked() { next = true }
                     if ui.icon_button(Icon::Window).clicked() { go_mini = true }
