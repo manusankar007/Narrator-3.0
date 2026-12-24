@@ -1830,7 +1830,9 @@ impl Narrator {
             // Hero stage: 3D Viz when enabled, album art ONLY when disabled
             // The visualizer status row uses extra height. Let its stage contract modestly
             // at compact window sizes so the complete transport and utility deck stays visible.
-            let deck_h = if viz_on { 220.0 } else { 204.0 };
+            // Everything from here down: 5 widget gaps + spacers (12 + 10 + 10) + seek slider (32)
+            // + time row (18) + play button (56) + utility row (36)
+            let deck_h = 5.0 * ui.spacing + 32.0 + 32.0 + 18.0 + 56.0 + 36.0;
             let min_hero_h = if viz_on { 128.0 } else { 160.0 };
             let hero_h = (ui.available_height() - deck_h).max(min_hero_h);
             let hr = ui.allocate_response(vec2(inner_w, hero_h), Sense::Click);
