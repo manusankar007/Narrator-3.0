@@ -1608,11 +1608,14 @@ impl Narrator {
             let bm_visible_rows = bookmark_count.min(4);
             // Reserve a bounded footer so the playlist can scroll above it without
             // colliding with bookmarks at compact window heights.
-            let bm_footer_h = if bookmark_count == 0 {
-                96.0
+            let gap = ui.spacing;
+            let rows_h = if bookmark_count == 0 {
+                18.0 // "No bookmarks yet." caption
             } else {
-                78.0 + bm_visible_rows as f32 * bm_row_h
+                bm_visible_rows as f32 * bm_row_h + (bm_visible_rows - 1) as f32 * gap
             };
+            // 4 widget gaps + spacers (8 + 8 + 5) + divider (1) + header row (36) + rows
+            let bm_footer_h = 4.0 * gap + 21.0 + 1.0 + 36.0 + rows_h;
             let content_h = ui.available_height();
             let list_h = (content_h - bm_footer_h).max(0.0);
             ui.vertical(w, |ui| {
@@ -1663,7 +1666,6 @@ impl Narrator {
                 if self.s.book.bookmarks.is_empty() {
                     ui.caption("No bookmarks yet.");
                 } else {
-                    let rows_h = bm_visible_rows as f32 * bm_row_h;
                     ScrollArea::new().id("bookmarks_scroll").height(rows_h).show_rows(
                         ui,
                         bm_row_h,

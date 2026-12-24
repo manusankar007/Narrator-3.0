@@ -1,25 +1,27 @@
 # Narrator 3.0
 
-A modern glassmorphic desktop audiobook player, Whisper read-along transcriber, and vocabulary trainer built in Rust with `rust-glass`.
+A modern glassmorphic audiobook player with a 16-variant 3D visualizer and offline Whisper read-along transcription, built in Rust with `rust-glass` (plus a native Android app in Kotlin & Jetpack Compose).
 
 - **Download for Windows**: [Latest Release (.exe / Installer)](https://github.com/manusankar007/Narrator-3.0/releases/latest)
-- **Download for Android**: [Narrator 0.7.7 (Android APK)](https://github.com/manusankar007/Narrator-3.0/releases/tag/android-v0.7.7)
+- **Download for Android**: [Narrator 0.7.11 (Android APK)](https://github.com/manusankar007/Narrator-3.0/releases/tag/android-v0.7.11)
 - **Website**: [Narrator 3](https://sites.google.com/view/narrator-3/home)
 - **Privacy Policy**: [PRIVACY.md](PRIVACY.md)
 
-![Narrator 3.0 Player](assets/preview-slate-night.png)
+![Narrator 3.0 Albums & Sidebar Layout](assets/preview-albums.png)
 
 ## Features
 
-- **Library & Folder Browser**: Organize and browse audiobooks by covers, albums, artists, genres, or local folders.
-- **Playback & Bookmarks**: Chapters, playback speed control, sleep timer, automatic resume, and timestamped bookmarks in the Queue panel.
-- **Read-Along & Whisper Transcription**: Built-in speech recognition (`whisper.cpp` via `whisper-rs`) generates synchronized read-along transcripts.
-- **Vocabulary Practice**: Save words and phrases while listening and review them with spaced practice.
-- **10-Band Equalizer & Tag Editor**: Fine-tune audio with a 10-band EQ and edit album or chapter metadata directly.
-- **16-Variant 3D Mesh Grid Visualizer**: Crisp native-resolution wireframe 3D visualizer with 16 variants (defaulting to *#13 Halo Disc*), animating only during active playback and staying static when paused.
-- **Mini Player & Shortcuts**: Compact always-on-top mini player with global media keys and keyboard shortcuts (`Space` play/pause, `Left` -10s, `Right` +30s).
+- **Sidebar Navigation & Library Browser**: Clean floating vertical sidebar (**Albums**, **Artists**, **Genres**, **Folders**, **Read Along**, **Now Playing**, and **Settings**), Light/Dark toggle, search scoped to library tabs, automatic background rescan on launch, and polished breadcrumb folder navigation with format badges.
+- **Now Playing & 16-Variant 3D Visualizer**: Dedicated **Now Playing** tab with a toggleable 16-variant 3D Mesh Grid visualizer (defaulting to *#13 Halo Disc*; shows album art only when disabled and stays static when paused to save GPU), accent Play/Pause control, Mute/Volume slider, Playlist & Bookmarks panel, and a **Playback Settings** popover (`0.5×–2×` speed, configurable `5s–30s` seek steps, and sleep timer).
+- **Read Along & Whisper Transcription**: Dedicated **Read Along** tab powered by offline `whisper.cpp` (`whisper-rs`) generating word-synced transcripts with adjustable text size and phrase/sentence replay.
+- **Playback, Resume & Bookmarks**: Embedded M4B/M4A chapter parsing, per-album last listening position resume, auto-saved timestamped bookmark cards, and floating bottom player bar (hidden on Now Playing).
+- **10-Band Equalizer & Tag Editor**: Fine-tune audio with a 10-band EQ and edit album or track/chapter metadata and cover art across every tab except Read Along.
+- **In-App Updater**: Manual or automatic background updates from GitHub Releases (auto updates wait for user confirmation before restarting).
+- **Mini Player & Shortcuts**: Compact always-on-top mini player with global media keys and keyboard shortcuts (`Space` play/pause, `Left`/`Right` skip by your configured seek step).
 
-![Theme Presets](assets/preview-all-presets.png)
+![Narrator 3.0 Now Playing & 3D Visualizer](assets/preview-now-playing-viz.png)
+
+![Narrator 3.0 Read Along](assets/preview-read-along.png)
 
 ## Installation (Windows)
 
