@@ -1603,12 +1603,18 @@ impl Narrator {
             }
             ui.space(4.0);
             let w = ui.available_width();
-            let bm_list_h = if self.s.book.bookmarks.is_empty() {
-                24.0
+            let bookmark_count = self.s.book.bookmarks.len();
+            let bm_row_h = 44.0;
+            let bm_visible_rows = bookmark_count.min(4);
+            // Reserve a bounded footer so the playlist can scroll above it without
+            // colliding with bookmarks at compact window heights.
+            let bm_footer_h = if bookmark_count == 0 {
+                76.0
             } else {
-                (self.s.book.bookmarks.len() as f32 * 34.0).min(136.0)
+                58.0 + bm_visible_rows as f32 * bm_row_h
             };
-            let list_h = (ui.available_height() - (48.0 + bm_list_h)).max(96.0);
+            let content_h = ui.available_height();
+            let list_h = (content_h - bm_footer_h).max(0.0);
             ui.vertical(w, |ui| {
                 ScrollArea::new().height(list_h).show_rows(ui, 36.0, e.tracks.len(), |ui, range| {
                     for i in range {
@@ -1637,35 +1643,91 @@ impl Narrator {
                         if r.clicked { goto = Some(i); }
                     }
                 });
-            });
-            ui.space(4.0);
-            ui.horizontal(|ui| {
-                ui.strong("Bookmarks");
-                if ui.button("Add").clicked() {
-                    add_bm = true;
-                }
-            });
-            if self.s.book.bookmarks.is_empty() {
-                ui.caption("No bookmarks yet.");
-            } else {
-                ScrollArea::new().id("bookmarks_scroll").height(bm_list_h).show(ui, |ui| {
-                    for (i, b) in self.s.book.bookmarks.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            if ui.button("Go").clicked() { seek_bm = Some(i); }
-                            let note_w = (ui.available_width() - 36.0).max(40.0);
-                            let l = ellipsize(ui, &b.note, &TextStyle::new(12.5), note_w);
-                            let r = ui.allocate_response(vec2(note_w, 28.0), Sense::Hover);
-                            let sc = ui.surface.secondary_color();
-                            ui.painter().text(
-                                vec2(r.rect.min.x, r.rect.center().y - l.size.y / 2.0),
-                                &l,
-                                sc,
-                            );
-                            if ui.icon_button(Icon::Trash).clicked() { del_bm = Some(i); }
-                        });
+                ui.space(8.0);
+                let divider = ui.allocate_response(vec2(w, 1.0), Sense::Hover);
+                let divider_color = ui.surface.secondary_color().alpha(0.24);
+                ui.painter().line(
+                    divider.rect.center() - vec2(w * 0.5, 0.0),
+                    divider.rect.center() + vec2(w * 0.5, 0.0),
+                    1.0,
+                    divider_color,
+                );
+                ui.space(8.0);
+                ui.horizontal(|ui| {
+                    ui.strong(&format!("Bookmarks ({bookmark_count})"));
+                    if ui.button("Add").clicked() {
+                        add_bm = true;
                     }
                 });
-            }
+                ui.space(5.0);
+                if self.s.book.bookmarks.is_empty() {
+                    ui.caption("No bookmarks yet.");
+                } else {
+                    let rows_h = bm_visible_rows as f32 * bm_row_h;
+                    ScrollArea::new().id("bookmarks_scroll").height(rows_h).show_rows(
+                        ui,
+                        bm_row_h,
+                        bookmark_count,
+                        |ui, range| {
+                            for i in range {
+                                let b = &self.s.book.bookmarks[i];
+                                let row = ui.allocate_response(vec2(w, bm_row_h), Sense::Hover);
+                                let play_rect = rect(row.rect.max.x - 68.0, row.rect.center().y - 14.0, 28.0, 28.0);
+                                let trash_rect = rect(row.rect.max.x - 32.0, row.rect.center().y - 14.0, 28.0, 28.0);
+                                let go = ui.interact(ui.make_id(("bookmark_go", i)), play_rect, Sense::Click);
+                                let trash = ui.interact(ui.make_id(("bookmark_delete", i)), trash_rect, Sense::Click);
+
+                                let (note, time) = b
+                                    .note
+                                    .rsplit_once(" (")
+                                    .and_then(|(note, time)| time.strip_suffix(')').map(|time| (note, Some(time))))
+                                    .unwrap_or((&b.note, None));
+                                let text_w = (w - 124.0).max(48.0);
+                                let title = ellipsize(
+                                    ui,
+                                    note,
+                                    &TextStyle::new(12.5).weight(Weight::Medium),
+                                    text_w,
+                                );
+                                let time = time.map(|time| {
+                                    ui.layout_text(&format!("({time})"), &TextStyle::new(10.5))
+                                });
+                                let title_color = ui.surface.text_color();
+                                let row_fill = ui.surface.fill_color();
+                                let sc = ui.surface.secondary_color();
+                                ui.ctx.access_label(go.id, &format!("Go to bookmark {}", b.note));
+                                ui.ctx.access_label(trash.id, &format!("Delete bookmark {}", b.note));
+
+                                let mut p = ui.painter();
+                                p.fill(
+                                    row.rect,
+                                    Corner::Radius(10.0),
+                                    if row.hovered { acc.alpha(0.16) } else { acc.alpha(0.09) },
+                                );
+                                let mark_x = row.rect.min.x + 17.0;
+                                let mark_y = row.rect.center().y;
+                                let mark = acc;
+                                p.line(vec2(mark_x - 6.0, mark_y - 8.0), vec2(mark_x + 6.0, mark_y - 8.0), 1.7, mark);
+                                p.line(vec2(mark_x - 6.0, mark_y - 8.0), vec2(mark_x - 6.0, mark_y + 8.0), 1.7, mark);
+                                p.line(vec2(mark_x + 6.0, mark_y - 8.0), vec2(mark_x + 6.0, mark_y + 8.0), 1.7, mark);
+                                p.line(vec2(mark_x - 6.0, mark_y + 8.0), vec2(mark_x, mark_y + 4.0), 1.7, mark);
+                                p.line(vec2(mark_x, mark_y + 4.0), vec2(mark_x + 6.0, mark_y + 8.0), 1.7, mark);
+                                let text_x = row.rect.min.x + 34.0;
+                                p.text(vec2(text_x, row.rect.center().y - 10.0), &title, title_color);
+                                if let Some(time) = time {
+                                    p.text(vec2(text_x, row.rect.center().y + 4.0), &time, sc);
+                                }
+                                p.fill(play_rect, Corner::Radius(14.0), acc);
+                                p.icon(play_rect.center(), 13.0, Icon::Play, contrast_text(acc));
+                                p.fill(trash_rect, Corner::Radius(14.0), row_fill);
+                                p.icon(trash_rect.center(), 14.0, Icon::Trash, sc);
+                                if go.clicked { seek_bm = Some(i); }
+                                if trash.clicked { del_bm = Some(i); }
+                            }
+                        },
+                    );
+                }
+            });
         });
 
         if collapse { self.queue_open = false; }
