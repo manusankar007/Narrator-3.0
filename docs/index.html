@@ -1,0 +1,1484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Narrator 3.0 — Listen Deeply. Read Along.</title>
+  <meta name="description" content="Narrator 3.0 is a sleek, offline-first audiobook and music player for Windows and Android with a 16-variant 3D visualizer, local Whisper Read Along, 10-band EQ, universal tag editor, and per-album resume memory." />
+  <link rel="icon" type="image/png" href="assets/icon-128.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #090c14;
+      --bg-elevated: rgba(15, 20, 34, 0.78);
+      --bg-card: rgba(18, 24, 42, 0.72);
+      --border: rgba(184, 195, 255, 0.14);
+      --border-strong: rgba(184, 195, 255, 0.28);
+      --accent: #7b88ff;
+      --accent-bright: #b8c3ff;
+      --gold: #e8b86b;
+      --text: #f4f6fc;
+      --muted: rgba(244, 246, 252, 0.66);
+      --dim: rgba(244, 246, 252, 0.44);
+      --display: 'Space Grotesk', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      --sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      scroll-behavior: smooth;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      overflow-x: hidden;
+      min-height: 100vh;
+    }
+
+    /* Fixed header */
+    .topbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 60;
+      height: 68px;
+      padding: 0 clamp(16px, 4vw, 48px);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      background: linear-gradient(180deg, rgba(9, 12, 20, 0.86) 0%, rgba(9, 12, 20, 0.48) 70%, rgba(9, 12, 20, 0) 100%);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid rgba(184, 195, 255, 0.08);
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--text);
+      font-family: var(--display);
+      font-weight: 600;
+      font-size: 1.05rem;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+    }
+
+    .brand img {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      box-shadow: 0 0 18px rgba(123, 136, 255, 0.42);
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px;
+      border-radius: 999px;
+      background: rgba(15, 20, 34, 0.65);
+      border: 1px solid var(--border);
+    }
+
+    .nav-links button {
+      background: transparent;
+      border: 0;
+      color: var(--muted);
+      font-family: var(--sans);
+      font-size: 0.84rem;
+      font-weight: 500;
+      padding: 7px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: color 0.2s ease, background 0.2s ease;
+    }
+
+    .nav-links button:hover,
+    .nav-links button.active {
+      color: var(--text);
+      background: rgba(123, 136, 255, 0.18);
+    }
+
+    .header-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      text-decoration: none;
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: var(--bg);
+      background: linear-gradient(135deg, var(--accent-bright) 0%, var(--accent) 100%);
+      padding: 9px 16px;
+      border-radius: 999px;
+      white-space: nowrap;
+      transition: transform 0.2s var(--ease-out), box-shadow 0.2s ease;
+      box-shadow: 0 6px 24px rgba(123, 136, 255, 0.35);
+    }
+
+    .header-cta:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 10px 28px rgba(123, 136, 255, 0.5);
+    }
+
+    /* Scroll track and sticky stage */
+    #track {
+      position: relative;
+      height: calc(18 * 22vh + 100vh);
+      width: 100%;
+    }
+
+    #stage {
+      position: sticky;
+      top: 0;
+      width: 100%;
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+      background:
+        radial-gradient(ellipse 68% 58% at 78% 46%, rgba(123, 136, 255, 0.16) 0%, rgba(9, 12, 20, 0) 70%),
+        radial-gradient(ellipse 42% 40% at 18% 82%, rgba(232, 184, 107, 0.09) 0%, rgba(9, 12, 20, 0) 72%),
+        var(--bg);
+    }
+
+    #fibres {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      z-index: 1;
+    }
+
+    .vignette {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      pointer-events: none;
+      background:
+        radial-gradient(circle at 50% 50%, rgba(9, 12, 20, 0) 42%, rgba(9, 12, 20, 0.62) 100%),
+        linear-gradient(180deg, rgba(9, 12, 20, 0.34) 0%, rgba(9, 12, 20, 0) 18%, rgba(9, 12, 20, 0) 80%, rgba(9, 12, 20, 0.72) 100%);
+    }
+
+    /* Right-edge scroll progress indicator */
+    .progress-rail {
+      position: fixed;
+      right: clamp(12px, 1.8vw, 24px);
+      top: 50%;
+      transform: translateY(-50%);
+      z-index: 25;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      align-items: center;
+      transition: opacity 0.25s ease;
+    }
+
+    .progress-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(184, 195, 255, 0.25);
+      border: 1px solid rgba(184, 195, 255, 0.35);
+      cursor: pointer;
+      padding: 0;
+      outline: none;
+      transition: transform 0.25s var(--ease-out), background 0.25s ease, height 0.25s var(--ease-out);
+    }
+
+    .progress-dot:focus-visible {
+      outline: 2px solid var(--gold);
+      outline-offset: 3px;
+    }
+
+    .progress-dot.active {
+      height: 24px;
+      background: var(--gold);
+      border-color: var(--gold);
+      box-shadow: 0 0 14px rgba(232, 184, 107, 0.65);
+    }
+
+    /* Story beats */
+    .beat {
+      position: absolute;
+      inset: 0;
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      padding: 88px clamp(20px, 6vw, 88px) 52px;
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(28px);
+      will-change: opacity, transform;
+    }
+
+    .beat-inner {
+      max-width: 600px;
+      pointer-events: none;
+    }
+
+    .beat.is-active .beat-inner {
+      pointer-events: auto;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--gold);
+      margin-bottom: 18px;
+    }
+
+    .eyebrow-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--gold);
+      box-shadow: 0 0 12px rgba(232, 184, 107, 0.8);
+    }
+
+    .headline {
+      font-family: var(--display);
+      font-weight: 700;
+      font-size: clamp(2.5rem, 6.2vw, 5.15rem);
+      line-height: 0.98;
+      letter-spacing: -0.035em;
+      color: var(--text);
+      margin-bottom: 22px;
+      text-wrap: balance;
+    }
+
+    .headline .line-accent {
+      background: linear-gradient(110deg, var(--accent-bright) 0%, var(--accent) 55%, var(--gold) 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    .lead {
+      font-size: clamp(1rem, 1.35vw, 1.16rem);
+      line-height: 1.62;
+      color: var(--muted);
+      max-width: 520px;
+      margin-bottom: 28px;
+    }
+
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 46px;
+      padding: 0 22px;
+      border-radius: 999px;
+      font-size: 0.92rem;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: transform 0.22s var(--ease-out), background 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+    }
+
+    .btn-primary {
+      color: var(--bg);
+      background: linear-gradient(135deg, #d7ddff 0%, var(--accent) 100%);
+      box-shadow: 0 10px 30px rgba(123, 136, 255, 0.36);
+    }
+
+    .btn-primary:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 14px 36px rgba(123, 136, 255, 0.52);
+    }
+
+    .btn-secondary {
+      color: var(--text);
+      background: rgba(18, 24, 42, 0.72);
+      border-color: var(--border-strong);
+      backdrop-filter: blur(10px);
+    }
+
+    .btn-secondary:hover {
+      background: rgba(123, 136, 255, 0.16);
+      border-color: var(--accent-bright);
+      transform: translateY(-2px);
+    }
+
+    .btn-ghost {
+      color: var(--gold);
+      background: rgba(232, 184, 107, 0.08);
+      border-color: rgba(232, 184, 107, 0.3);
+    }
+
+    .btn-ghost:hover {
+      background: rgba(232, 184, 107, 0.18);
+      border-color: var(--gold);
+      transform: translateY(-2px);
+    }
+
+    .pill-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    .pill {
+      font-size: 0.8rem;
+      font-weight: 500;
+      color: var(--accent-bright);
+      background: rgba(123, 136, 255, 0.11);
+      border: 1px solid rgba(123, 136, 255, 0.24);
+      padding: 6px 12px;
+      border-radius: 999px;
+    }
+
+    .pill-gold {
+      color: var(--gold);
+      background: rgba(232, 184, 107, 0.1);
+      border-color: rgba(232, 184, 107, 0.26);
+    }
+
+    /* Beat 2 aligns slightly right/center-left for contrast with brush */
+    .beat-library {
+      justify-content: flex-start;
+    }
+
+    /* Beat 3 aligns right on desktop so the hourglass glows on the left */
+    .beat-viz {
+      justify-content: flex-end;
+    }
+
+    .beat-viz .beat-inner {
+      text-align: left;
+      background: radial-gradient(circle at 30% 50%, rgba(9, 12, 20, 0.55) 0%, rgba(9, 12, 20, 0) 75%);
+      padding: 18px 0;
+    }
+
+    /* Scroll cue */
+    .scroll-cue {
+      position: absolute;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 25;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      color: var(--dim);
+      font-size: 0.72rem;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      pointer-events: none;
+      transition: opacity 0.35s ease;
+    }
+
+    .scroll-cue-line {
+      width: 1px;
+      height: 30px;
+      background: linear-gradient(180deg, var(--accent-bright) 0%, transparent 100%);
+      animation: pulseLine 2s ease-in-out infinite;
+    }
+
+    @keyframes pulseLine {
+      0%, 100% { transform: scaleY(0.55); opacity: 0.45; }
+      50% { transform: scaleY(1); opacity: 1; }
+    }
+
+    /* Beat 4: rising perspective showcase deck */
+    .beat-deck {
+      align-items: center;
+      justify-content: center;
+      padding: 74px clamp(16px, 3vw, 44px) 18px;
+      perspective: 1400px;
+      z-index: 35;
+    }
+
+    .beat-deck.is-active {
+      z-index: 40;
+    }
+
+    .deck-shell {
+      width: min(1100px, calc(100% - 24px));
+      max-height: calc(100dvh - 88px);
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(123, 136, 255, 0.35) transparent;
+      border-radius: 22px;
+      background: linear-gradient(165deg, rgba(16, 21, 36, 0.9) 0%, rgba(10, 14, 24, 0.94) 100%);
+      border: 1px solid var(--border-strong);
+      box-shadow:
+        0 32px 90px rgba(0, 0, 0, 0.65),
+        0 0 0 1px rgba(255, 255, 255, 0.04) inset,
+        0 0 64px rgba(123, 136, 255, 0.14);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      padding: clamp(14px, 1.8vw, 22px);
+      transform-origin: center bottom;
+      will-change: transform, opacity;
+      position: relative;
+      z-index: 2;
+    }
+
+    .deck-header {
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 12px;
+    }
+
+    .deck-title-group h2 {
+      font-family: var(--display);
+      font-size: clamp(1.22rem, 2.1vw, 1.65rem);
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      color: var(--text);
+    }
+
+    .deck-title-group p {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .tabs {
+      display: flex;
+      flex-wrap: nowrap;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 999px;
+      background: rgba(9, 12, 20, 0.78);
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+      position: relative;
+      z-index: 5;
+    }
+
+    .label-mobile {
+      display: none;
+    }
+
+    .tab-btn {
+      background: transparent;
+      border: 0;
+      color: var(--muted);
+      font-family: var(--sans);
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 7px 13px;
+      min-height: 34px;
+      border-radius: 999px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.18s ease;
+    }
+
+    .tab-btn:hover {
+      color: var(--text);
+    }
+
+    .tab-btn.active {
+      color: var(--bg);
+      background: linear-gradient(135deg, var(--accent-bright) 0%, var(--accent) 100%);
+      box-shadow: 0 4px 16px rgba(123, 136, 255, 0.4);
+    }
+
+    .preview-frame {
+      position: relative;
+      border-radius: 16px;
+      overflow: hidden;
+      background: #0d111c;
+      border: 1px solid var(--border);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.48);
+    }
+
+    .window-chrome {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      background: rgba(12, 16, 28, 0.92);
+      border-bottom: 1px solid rgba(184, 195, 255, 0.1);
+      font-size: 0.76rem;
+      color: var(--muted);
+    }
+
+    .chrome-dots {
+      display: inline-flex;
+      gap: 6px;
+    }
+
+    .chrome-dots span {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: rgba(184, 195, 255, 0.25);
+    }
+
+    .chrome-dots span:nth-child(1) { background: rgba(232, 184, 107, 0.75); }
+    .chrome-dots span:nth-child(2) { background: rgba(123, 136, 255, 0.75); }
+    .chrome-dots span:nth-child(3) { background: rgba(184, 195, 255, 0.45); }
+
+    .preview-viewport {
+      position: relative;
+      aspect-ratio: 16 / 9;
+      max-height: 36vh;
+      width: 100%;
+      overflow: hidden;
+      background: #0d111c;
+    }
+
+    .preview-img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: top center;
+      opacity: 0;
+      transform: scale(1.015);
+      transition: opacity 0.35s var(--ease-out), transform 0.45s var(--ease-out);
+      pointer-events: none;
+    }
+
+    .preview-img.active {
+      opacity: 1;
+      transform: scale(1);
+    }
+
+    .preview-caption {
+      position: absolute;
+      left: 12px;
+      bottom: 12px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(9, 12, 20, 0.82);
+      border: 1px solid var(--border-strong);
+      backdrop-filter: blur(8px);
+      font-size: 0.76rem;
+      color: var(--text);
+      max-width: calc(100% - 24px);
+    }
+
+    .features-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+
+    .feature-card {
+      border-radius: 14px;
+      padding: 12px 13px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      transition: border-color 0.2s ease, transform 0.2s var(--ease-out);
+    }
+
+    .feature-card:hover {
+      border-color: rgba(123, 136, 255, 0.4);
+      transform: translateY(-2px);
+    }
+
+    .feature-card h3 {
+      font-family: var(--display);
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--text);
+      margin-bottom: 4px;
+      letter-spacing: -0.01em;
+    }
+
+    .feature-card p {
+      font-size: 0.76rem;
+      line-height: 1.44;
+      color: var(--muted);
+    }
+
+    .deck-footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .deck-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      font-size: 0.8rem;
+      color: var(--dim);
+    }
+
+    .deck-meta a {
+      color: var(--accent-bright);
+      text-decoration: none;
+    }
+
+    .deck-meta a:hover {
+      color: var(--gold);
+      text-decoration: underline;
+    }
+
+    /* Responsive adjustments */
+    @media (max-width: 960px) {
+      .features-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 860px) {
+      .nav-links {
+        display: none;
+      }
+
+      .progress-rail {
+        display: none;
+      }
+
+      .beat {
+        align-items: flex-end;
+        padding: 78px 18px 82px;
+      }
+
+      .beat-inner {
+        max-width: 100%;
+        padding: 18px 16px;
+        border-radius: 20px;
+        background: linear-gradient(180deg, rgba(9, 12, 20, 0.56) 0%, rgba(9, 12, 20, 0.86) 100%);
+        border: 1px solid rgba(184, 195, 255, 0.14);
+        backdrop-filter: blur(10px);
+      }
+
+      .scroll-cue {
+        bottom: 12px;
+      }
+
+      .scroll-cue-line {
+        height: 18px;
+      }
+
+      .beat-viz {
+        justify-content: flex-start;
+      }
+
+      .beat-deck {
+        align-items: flex-start;
+        padding: 72px 10px 14px;
+      }
+
+      .deck-shell {
+        width: 100%;
+        max-height: calc(100dvh - 84px);
+        border-radius: 18px;
+        padding: 12px;
+      }
+
+      .deck-header {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+      }
+
+      .tabs {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        border-radius: 14px;
+        gap: 4px;
+        width: 100%;
+      }
+
+      .label-desktop {
+        display: none;
+      }
+
+      .label-mobile {
+        display: inline;
+      }
+
+      .tab-btn {
+        min-height: 38px;
+        min-width: 0;
+        padding: 6px 8px;
+        font-size: 0.78rem;
+        border-radius: 10px;
+        text-align: center;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .window-chrome {
+        gap: 8px;
+        padding: 8px 10px;
+        font-size: 0.7rem;
+      }
+
+      .window-chrome #chromeTitle {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        flex: 1;
+        min-width: 0;
+      }
+
+      .window-chrome > span:last-child {
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+
+      .preview-viewport {
+        max-height: 28vh;
+      }
+
+      .preview-caption {
+        position: static;
+        border-radius: 0;
+        border: 0;
+        border-top: 1px solid var(--border);
+        max-width: 100%;
+        padding: 7px 10px;
+        font-size: 0.72rem;
+        background: rgba(12, 16, 28, 0.96);
+      }
+
+      .features-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+
+      .feature-card {
+        padding: 10px 11px;
+      }
+
+      .feature-card h3 {
+        font-size: 0.8rem;
+      }
+
+      .feature-card p {
+        font-size: 0.72rem;
+        line-height: 1.38;
+      }
+
+      .btn {
+        min-height: 44px;
+        padding: 0 18px;
+        font-size: 0.86rem;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html {
+        scroll-behavior: auto;
+      }
+
+      .scroll-cue-line {
+        animation: none;
+      }
+
+      .beat,
+      .deck-shell,
+      .preview-img {
+        transition: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#top" id="brandHome" aria-label="Narrator 3.0 Home">
+      <img src="assets/icon-128.png" alt="Narrator 3.0 logo" />
+      <span>Narrator 3.0</span>
+    </a>
+
+    <nav class="nav-links" aria-label="Scroll sections">
+      <button type="button" data-jump="0" class="active">Story</button>
+      <button type="button" data-jump="0.33">Library</button>
+      <button type="button" data-jump="0.62">Viz &amp; Whisper</button>
+      <button type="button" data-jump="0.98">Preview</button>
+    </nav>
+
+    <a class="header-cta" href="https://github.com/manusankar007/Narrator-3.0/releases/latest" target="_blank" rel="noopener noreferrer">
+      Download
+    </a>
+  </header>
+
+  <main id="top">
+    <div id="track">
+      <section id="stage" aria-label="Narrator 3.0 showcase">
+        <canvas id="fibres" aria-hidden="true"></canvas>
+        <div class="vignette" aria-hidden="true"></div>
+
+        <aside class="progress-rail" aria-label="Section progress">
+          <button type="button" class="progress-dot active" data-jump="0" aria-label="Jump to Hero"></button>
+          <button type="button" class="progress-dot" data-jump="0.33" aria-label="Jump to Library"></button>
+          <button type="button" class="progress-dot" data-jump="0.62" aria-label="Jump to Visualizer and Read Along"></button>
+          <button type="button" class="progress-dot" data-jump="0.98" aria-label="Jump to Showcase Deck"></button>
+        </aside>
+
+        <!-- Beat 1: Hero -->
+        <article class="beat beat-hero is-active" data-beat="0">
+          <div class="beat-inner">
+            <div class="eyebrow"><span class="eyebrow-dot"></span>Windows v0.7.14 · Android v0.7.11</div>
+            <h1 class="headline">
+              <span data-scramble="Listen Deeply.">Listen Deeply.</span><br />
+              <span class="line-accent" data-scramble="Read Along.">Read Along.</span>
+            </h1>
+            <p class="lead">
+              An offline-first audiobook and music player built for long-form listening. Bring your local and cloud-synced library, reactive 3D visuals, and on-device Whisper transcripts into one calm glass workspace.
+            </p>
+            <div class="btn-row">
+              <a class="btn btn-primary" href="https://github.com/manusankar007/Narrator-3.0/releases/latest" target="_blank" rel="noopener noreferrer">
+                Download Windows
+              </a>
+              <a class="btn btn-secondary" href="https://github.com/manusankar007/Narrator-3.0/releases/tag/android-v0.7.11" target="_blank" rel="noopener noreferrer">
+                Android APK
+              </a>
+              <a class="btn btn-ghost" href="https://github.com/manusankar007/Narrator-3.0" target="_blank" rel="noopener noreferrer">
+                GitHub
+              </a>
+            </div>
+          </div>
+        </article>
+
+        <!-- Beat 2: Library & Memory -->
+        <article class="beat beat-library" data-beat="1">
+          <div class="beat-inner">
+            <div class="eyebrow"><span class="eyebrow-dot"></span>Smart Library &amp; Chapters</div>
+            <h2 class="headline">
+              <span data-scramble="One Library.">One Library.</span><br />
+              <span class="line-accent" data-scramble="Every Chapter Remembered.">Every Chapter Remembered.</span>
+            </h2>
+            <p class="lead">
+              Switch between books without losing your place. Narrator auto-rescans on launch, splits multi-chapter M4B audiobooks into individual tracks, remembers your exact timestamp per album, and keeps folder browsing clean with breadcrumbs.
+            </p>
+            <div class="pill-list">
+              <span class="pill">M4B Chapter Splitting</span>
+              <span class="pill pill-gold">Per-Album Resume</span>
+              <span class="pill">Folders &amp; Breadcrumbs</span>
+              <span class="pill">Universal Tag Editor</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- Beat 3: Visualizer & Whisper -->
+        <article class="beat beat-viz" data-beat="2">
+          <div class="beat-inner">
+            <div class="eyebrow"><span class="eyebrow-dot"></span>Reactive Audio &amp; Transcripts</div>
+            <h2 class="headline">
+              <span data-scramble="Sound You Can See.">Sound You Can See.</span><br />
+              <span class="line-accent" data-scramble="Words You Can Jump To.">Words You Can Jump To.</span>
+            </h2>
+            <p class="lead">
+              Toggle 16 reactive 3D Visualizer styles directly inside Now Playing—automatically paused when audio stops to keep GPU usage low. Switch to Read Along to transcribe offline with Whisper, click any word, shift-click a phrase, or double-click to jump straight to that moment.
+            </p>
+            <div class="pill-list">
+              <span class="pill">16 3D Viz Variants</span>
+              <span class="pill">Idle GPU Saver</span>
+              <span class="pill pill-gold">Offline Whisper Read Along</span>
+              <span class="pill">10-Band EQ &amp; Sleep Timer</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- Beat 4: Rising Perspective Showcase Deck -->
+        <article class="beat beat-deck" data-beat="3">
+          <div class="deck-shell" id="deckShell">
+            <div class="deck-header">
+              <div class="deck-title-group">
+                <h2>Inside Narrator 3.0</h2>
+                <p>Real screenshots from the v0.7.14 desktop build — built for clarity across Windows and Android.</p>
+              </div>
+              <div class="tabs" role="tablist" aria-label="App screenshots">
+                <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="albums"><span class="label-desktop">Albums &amp; Resume</span><span class="label-mobile">Albums</span></button>
+                <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="viz"><span class="label-desktop">Now Playing &amp; 3D Viz</span><span class="label-mobile">3D Viz</span></button>
+                <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="readalong">Read Along</button>
+              </div>
+            </div>
+
+            <div class="preview-frame">
+              <div class="window-chrome">
+                <div class="chrome-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+                <span id="chromeTitle">Narrator 3.0 — Albums &amp; Continue Listening</span>
+                <span>Windows v0.7.14</span>
+              </div>
+              <div class="preview-viewport">
+                <img class="preview-img active" data-panel="albums" src="assets/preview-albums.png" alt="Narrator 3.0 Albums view with Continue Listening, chapter list, bookmarks, and floating player bar" />
+                <img class="preview-img" data-panel="viz" src="assets/preview-now-playing-viz.png" alt="Narrator 3.0 Now Playing tab with Halo Disc 3D Visualizer enabled and playback queue" />
+                <img class="preview-img" data-panel="readalong" src="assets/preview-read-along.png" alt="Narrator 3.0 offline Whisper Read Along view highlighting spoken words" />
+              </div>
+              <div class="preview-caption" id="previewCaption">Continue listening, per-album timestamps, chapter list, and bookmarks</div>
+            </div>
+
+            <div class="features-grid">
+              <div class="feature-card">
+                <h3>Now Playing &amp; 16-Variant 3D Viz</h3>
+                <p>Dedicated player deck with concentric Play/Pause, 0.5x–2x speed, 5s–30s seek step, sleep timer, and idle-aware 3D visualizations.</p>
+              </div>
+              <div class="feature-card">
+                <h3>Offline Whisper Read Along</h3>
+                <p>On-device chapter transcription with live word highlighting. Click words, extend phrases, and double-click to seek instantaneously.</p>
+              </div>
+              <div class="feature-card">
+                <h3>10-Band EQ &amp; Universal Tag Editor</h3>
+                <p>Shape audio with a built-in equalizer and fix titles, authors, genres, years, and embedded cover art from any library tab.</p>
+              </div>
+              <div class="feature-card">
+                <h3>Native Android Companion</h3>
+                <p>Material-inspired mobile player with cloud SAF support, background tag enrichment, M4B chapter playback, and full 3D visualizer.</p>
+              </div>
+            </div>
+
+            <div class="deck-footer">
+              <div class="btn-row">
+                <a class="btn btn-primary" href="https://github.com/manusankar007/Narrator-3.0/releases/latest" target="_blank" rel="noopener noreferrer">
+                  Download Windows
+                </a>
+                <a class="btn btn-secondary" href="https://github.com/manusankar007/Narrator-3.0/releases/tag/android-v0.7.11" target="_blank" rel="noopener noreferrer">
+                  Android APK (v0.7.11)
+                </a>
+              </div>
+              <div class="deck-meta">
+                <a href="https://github.com/manusankar007/Narrator-3.0" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+                <a href="https://github.com/manusankar007/Narrator-3.0/blob/main/PRIVACY.md" target="_blank" rel="noopener noreferrer">Privacy Policy</a>
+                <span>Local-first · Open source</span>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <div class="scroll-cue" id="scrollCue" aria-hidden="true">
+          <span>Scroll</span>
+          <span class="scroll-cue-line"></span>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    (() => {
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const track = document.getElementById('track');
+      const canvas = document.getElementById('fibres');
+      const ctx = canvas.getContext('2d', { alpha: true });
+      const beats = Array.from(document.querySelectorAll('.beat'));
+      const deckShell = document.getElementById('deckShell');
+      const scrollCue = document.getElementById('scrollCue');
+      const navButtons = Array.from(document.querySelectorAll('.nav-links button'));
+      const progressDots = Array.from(document.querySelectorAll('.progress-dot'));
+      const scrambleEls = Array.from(document.querySelectorAll('[data-scramble]'));
+
+      // Piecewise-linear scroll progress s in [0..18] -> timeline tau in [3.2..22.6]
+      const sStops = [0, 2.5, 3.0, 10.5, 11.1, 18.0];
+      const tStops = [3.2, 5.7, 7.0, 14.5, 15.7, 22.6];
+
+      function mapScrollToTau(s) {
+        if (s <= sStops[0]) return tStops[0];
+        if (s >= sStops[sStops.length - 1]) return tStops[tStops.length - 1];
+        for (let i = 0; i < sStops.length - 1; i++) {
+          if (s >= sStops[i] && s <= sStops[i + 1]) {
+            const u = (s - sStops[i]) / (sStops[i + 1] - sStops[i]);
+            return tStops[i] + u * (tStops[i + 1] - tStops[i]);
+          }
+        }
+        return tStops[0];
+      }
+
+      function clamp(v, min, max) {
+        return v < min ? min : v > max ? max : v;
+      }
+
+      function smoothstep(a, b, x) {
+        const t = clamp((x - a) / (b - a), 0, 1);
+        return t * t * (3 - 2 * t);
+      }
+
+      function bandOpacity(tau, enterA, enterB, exitA, exitB) {
+        if (exitA === undefined) return smoothstep(enterA, enterB, tau);
+        return smoothstep(enterA, enterB, tau) * (1 - smoothstep(exitA, exitB, tau));
+      }
+
+      // Text scramble reveal
+      const glyphs = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+      const scrambleState = new WeakMap();
+
+      function triggerScramble(el) {
+        if (reducedMotion || scrambleState.get(el) === 'done') return;
+        scrambleState.set(el, 'done');
+        const target = el.dataset.scramble || el.textContent;
+        const duration = 520;
+        const start = performance.now();
+
+        function step(now) {
+          const p = clamp((now - start) / duration, 0, 1);
+          const settled = Math.floor(p * target.length);
+          let out = '';
+          for (let i = 0; i < target.length; i++) {
+            const ch = target[i];
+            if (ch === ' ' || ch === '.' || i < settled) {
+              out += ch;
+            } else {
+              out += glyphs[(Math.floor(now / 28) + i * 7) % glyphs.length];
+            }
+          }
+          el.textContent = out;
+          if (p < 1) {
+            requestAnimationFrame(step);
+          } else {
+            el.textContent = target;
+          }
+        }
+        requestAnimationFrame(step);
+      }
+
+      // Resize canvas with DPR cap
+      let width = 0;
+      let height = 0;
+      let dpr = 1;
+
+      function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        width = window.innerWidth;
+        height = window.innerHeight;
+        canvas.width = Math.max(1, Math.floor(width * dpr));
+        canvas.height = Math.max(1, Math.floor(height * dpr));
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      window.addEventListener('resize', resize, { passive: true });
+      resize();
+
+      // Pre-seeded bokeh particles
+      const bokeh = Array.from({ length: 28 }, (_, i) => ({
+        x: ((i * 73) % 100) / 100,
+        y: ((i * 41) % 100) / 100,
+        r: 1.5 + (i % 5) * 1.4,
+        speed: 0.18 + (i % 4) * 0.08,
+        phase: i * 1.13,
+        gold: i % 5 === 0
+      }));
+
+      // Scene 1: Right-edge acoustic fibre fan
+      function drawHeroFan(alpha, time) {
+        if (alpha <= 0.005) return;
+        const isMobile = width < 700;
+        const count = isMobile ? 64 : 90;
+        const originX = isMobile ? width * 0.94 : width * 1.04;
+        const originY = isMobile ? height * 0.28 : height * 0.5;
+        const span = Math.max(width, height) * (isMobile ? 0.95 : 0.78);
+
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+
+        for (let i = 0; i < count; i++) {
+          const u = i / (count - 1);
+          const angleBase = (u - 0.5) * (isMobile ? 1.85 : 1.58);
+          const wave = Math.sin(time * 0.9 + u * 8.4) * 0.055 + Math.cos(time * 0.45 - u * 5.2) * 0.03;
+          const spread = angleBase + wave;
+          const reach = span * (0.64 + 0.36 * Math.sin(u * Math.PI));
+
+          const cx1 = originX - reach * 0.42 * Math.cos(spread * 0.65);
+          const cy1 = originY + reach * 0.42 * Math.sin(spread * 0.75) + Math.sin(time * 1.1 + i * 0.18) * 16;
+          const ex = originX - reach * Math.cos(spread);
+          const ey = originY + reach * Math.sin(spread) + Math.cos(time * 0.8 + i * 0.13) * 26;
+
+          const isGold = i % 9 === 0;
+          const boost = isMobile ? 1.45 : 1.0;
+          const lineAlpha = alpha * boost * (isGold ? 0.24 : 0.16 + 0.12 * Math.sin(u * Math.PI));
+          ctx.strokeStyle = isGold
+            ? `rgba(232, 184, 107, ${lineAlpha})`
+            : i % 3 === 0
+              ? `rgba(184, 195, 255, ${lineAlpha * 0.95})`
+              : `rgba(123, 136, 255, ${lineAlpha})`;
+          ctx.lineWidth = isGold ? 1.5 : 1.0;
+
+          ctx.beginPath();
+          ctx.moveTo(originX, originY + (u - 0.5) * height * 0.26);
+          ctx.quadraticCurveTo(cx1, cy1, ex, ey);
+          ctx.stroke();
+
+          if (i % 6 === 0) {
+            const beadT = (time * 0.18 + u * 1.7) % 1;
+            const bx = (1 - beadT) * (1 - beadT) * originX + 2 * (1 - beadT) * beadT * cx1 + beadT * beadT * ex;
+            const by = (1 - beadT) * (1 - beadT) * (originY + (u - 0.5) * height * 0.26) + 2 * (1 - beadT) * beadT * cy1 + beadT * beadT * ey;
+            ctx.fillStyle = isGold
+              ? `rgba(232, 184, 107, ${alpha * 0.72})`
+              : `rgba(184, 195, 255, ${alpha * 0.58})`;
+            ctx.beginPath();
+            ctx.arc(bx, by, isGold ? 2.4 : 1.7, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+      }
+
+      // Scene 2: Sweeping node spark + flowing acoustic brush
+      function drawLibraryBrush(alpha, tau, time) {
+        if (alpha <= 0.005) return;
+        const progress = clamp((tau - 5.2) / 5.8, 0, 1);
+        const strands = width < 700 ? 72 : 140;
+
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+
+        const nodeX = width * (0.28 + 0.44 * progress);
+        const nodeY = height * 0.5 + Math.sin(time * 0.7) * 18;
+        const glow = ctx.createRadialGradient(nodeX, nodeY, 0, nodeX, nodeY, Math.min(width, height) * 0.28);
+        glow.addColorStop(0, `rgba(184, 195, 255, ${alpha * 0.26})`);
+        glow.addColorStop(0.45, `rgba(123, 136, 255, ${alpha * 0.1})`);
+        glow.addColorStop(1, 'rgba(9, 12, 20, 0)');
+        ctx.fillStyle = glow;
+        ctx.fillRect(0, 0, width, height);
+
+        const steps = 28;
+        for (let i = 0; i < strands; i++) {
+          const v = (i / (strands - 1)) - 0.5;
+          const isGold = i % 13 === 0;
+          const a = alpha * (isGold ? 0.24 : 0.09 + 0.08 * (1 - Math.abs(v) * 1.8));
+          ctx.strokeStyle = isGold
+            ? `rgba(232, 184, 107, ${a})`
+            : i % 4 === 0
+              ? `rgba(184, 195, 255, ${a})`
+              : `rgba(123, 136, 255, ${a})`;
+          ctx.lineWidth = isGold ? 1.35 : 0.9;
+
+          ctx.beginPath();
+          for (let j = 0; j <= steps; j++) {
+            const u = j / steps;
+            const x = u * width;
+            const pinch = Math.exp(-Math.pow((u - (0.3 + 0.4 * progress)) * 3.4, 2));
+            const spreadY = v * height * (0.72 - 0.56 * pinch);
+            const ripple = Math.sin(u * 9.0 + time * 1.15 + v * 6.5) * (24 + 28 * (1 - pinch));
+            const y = height * 0.5 + spreadY + ripple;
+            if (j === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Scene 3: Woven 3D hourglass / Halo Disc echo
+      function drawHaloHourglass(alpha, time) {
+        if (alpha <= 0.005) return;
+        const cx = width < 860 ? width * 0.5 : width * 0.31;
+        const cy = width < 860 ? height * 0.36 : height * 0.5;
+        const radius = Math.min(width, height) * (width < 860 ? 0.3 : 0.26);
+        const rings = 22;
+        const segs = 44;
+
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+
+        for (let r = 0; r < rings; r++) {
+          const p = (r / (rings - 1)) * 2 - 1;
+          const waist = 0.26 + 0.74 * (p * p);
+          const ry = radius * waist;
+          const yOff = p * radius * 1.12;
+          const tilt = 0.34 + 0.1 * Math.sin(time * 0.45);
+          const isGold = r === Math.floor(rings / 2) || r === 2 || r === rings - 3;
+
+          ctx.strokeStyle = isGold
+            ? `rgba(232, 184, 107, ${alpha * 0.36})`
+            : `rgba(123, 136, 255, ${alpha * (0.14 + 0.14 * (1 - Math.abs(p)))})`;
+          ctx.lineWidth = isGold ? 1.45 : 0.95;
+
+          ctx.beginPath();
+          for (let s = 0; s <= segs; s++) {
+            const ang = (s / segs) * Math.PI * 2 + time * 0.42 + p * 1.1;
+            const wave = Math.sin(ang * 4 + time * 1.6) * (radius * 0.045 * (1 - Math.abs(p) * 0.5));
+            const px = cx + Math.cos(ang) * (ry + wave);
+            const py = cy + yOff + Math.sin(ang) * (ry + wave) * tilt;
+            if (s === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        }
+
+        // Cross-woven vertical filaments
+        const meridians = 18;
+        for (let m = 0; m < meridians; m++) {
+          const baseAng = (m / meridians) * Math.PI * 2 + time * 0.28;
+          ctx.strokeStyle = m % 6 === 0
+            ? `rgba(232, 184, 107, ${alpha * 0.2})`
+            : `rgba(184, 195, 255, ${alpha * 0.12})`;
+          ctx.lineWidth = 0.85;
+          ctx.beginPath();
+          for (let k = 0; k <= 24; k++) {
+            const p = (k / 24) * 2 - 1;
+            const waist = 0.26 + 0.74 * (p * p);
+            const ry = radius * waist;
+            const twist = baseAng + p * 1.15;
+            const px = cx + Math.cos(twist) * ry;
+            const py = cy + p * radius * 1.12 + Math.sin(twist) * ry * 0.34;
+            if (k === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        }
+
+        ctx.restore();
+      }
+
+      // Scene 4: Radial iris ring framing the showcase deck
+      function drawRadialIris(alpha, tau, time) {
+        if (alpha <= 0.005) return;
+        const p = smoothstep(17.4, 21.8, tau);
+        const cx = width * 0.5;
+        const cy = height * 0.5;
+        const maxR = Math.hypot(width, height) * (0.28 + 0.34 * p);
+        const rays = 64;
+
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+
+        for (let i = 0; i < rays; i++) {
+          const ang = (i / rays) * Math.PI * 2 + time * 0.08;
+          const inner = maxR * (0.48 + 0.06 * Math.sin(ang * 6 + time));
+          const outer = maxR * (0.88 + 0.08 * Math.cos(ang * 4 - time * 0.6));
+          ctx.strokeStyle = i % 8 === 0
+            ? `rgba(232, 184, 107, ${alpha * 0.22})`
+            : `rgba(123, 136, 255, ${alpha * 0.14})`;
+          ctx.lineWidth = i % 8 === 0 ? 1.4 : 0.9;
+          ctx.beginPath();
+          ctx.moveTo(cx + Math.cos(ang) * inner, cy + Math.sin(ang) * inner);
+          ctx.lineTo(cx + Math.cos(ang) * outer, cy + Math.sin(ang) * outer);
+          ctx.stroke();
+        }
+
+        ctx.strokeStyle = `rgba(184, 195, 255, ${alpha * 0.22})`;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, maxR * 0.58, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Ambient bokeh
+      function drawBokeh(time) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        for (let i = 0; i < bokeh.length; i++) {
+          const b = bokeh[i];
+          const bx = b.x * width + Math.sin(time * b.speed + b.phase) * 26;
+          const by = b.y * height + Math.cos(time * b.speed * 0.8 + b.phase) * 20;
+          const a = 0.09 + 0.08 * Math.sin(time * 0.9 + b.phase);
+          ctx.fillStyle = b.gold
+            ? `rgba(232, 184, 107, ${a})`
+            : `rgba(184, 195, 255, ${a})`;
+          ctx.beginPath();
+          ctx.arc(bx, by, b.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      let currentTau = 3.2;
+      let targetTau = 3.2;
+      let lastNow = performance.now();
+
+      function readTargetScroll() {
+        const scrollable = Math.max(1, track.offsetHeight - window.innerHeight);
+        const norm = clamp(window.scrollY / scrollable, 0, 1);
+        targetTau = mapScrollToTau(norm * 18);
+        return norm;
+      }
+
+      function updateNavState(norm) {
+        let activeIdx = 0;
+        if (norm >= 0.76) activeIdx = 3;
+        else if (norm >= 0.48) activeIdx = 2;
+        else if (norm >= 0.2) activeIdx = 1;
+
+        navButtons.forEach((btn, idx) => {
+          btn.classList.toggle('active', idx === activeIdx);
+        });
+        progressDots.forEach((dot, idx) => {
+          dot.classList.toggle('active', idx === activeIdx);
+        });
+      }
+
+      function applyBeats(tau, norm) {
+        const o0 = 1 - smoothstep(4.35, 5.45, tau);
+        const o1 = bandOpacity(tau, 5.8, 7.2, 10.6, 11.8);
+        const o2 = bandOpacity(tau, 12.1, 13.4, 16.4, 17.6);
+        const o3 = smoothstep(17.9, 19.6, tau);
+
+        const opacities = [o0, o1, o2, o3];
+        const yShifts = [
+          -smoothstep(4.1, 5.45, tau) * 32,
+          (1 - smoothstep(5.8, 7.2, tau)) * 34 - smoothstep(10.6, 11.8, tau) * 34,
+          (1 - smoothstep(12.1, 13.4, tau)) * 34 - smoothstep(16.4, 17.6, tau) * 34,
+          0
+        ];
+
+        beats.forEach((el, idx) => {
+          const op = opacities[idx];
+          el.style.opacity = op.toFixed(3);
+          el.style.visibility = op > 0.01 ? 'visible' : 'hidden';
+          el.style.transform = idx < 3 ? `translate3d(0, ${yShifts[idx].toFixed(1)}px, 0)` : 'none';
+          el.classList.toggle('is-active', op > 0.32);
+
+          if (op > 0.55) {
+            el.querySelectorAll('[data-scramble]').forEach(triggerScramble);
+          }
+        });
+
+        // Rising perspective deck transform on Beat 4
+        const deckProgress = smoothstep(17.9, 21.8, tau);
+        const rotX = reducedMotion ? 0 : (1 - deckProgress) * 32;
+        const deckY = reducedMotion ? 0 : (1 - deckProgress) * 68;
+        const scale = reducedMotion ? 1 : 0.92 + 0.08 * deckProgress;
+        deckShell.style.transform = `translate3d(0, ${deckY.toFixed(1)}px, 0) rotateX(${rotX.toFixed(2)}deg) scale(${scale.toFixed(3)})`;
+        deckShell.style.pointerEvents = o3 > 0.25 ? 'auto' : 'none';
+
+        scrollCue.style.opacity = norm < 0.04 ? '1' : '0';
+        scrollCue.style.visibility = norm < 0.04 ? 'visible' : 'hidden';
+        const rail = document.querySelector('.progress-rail');
+        if (rail) {
+          rail.style.opacity = o3 > 0.35 ? '0' : '1';
+          rail.style.pointerEvents = o3 > 0.35 ? 'none' : 'auto';
+        }
+        updateNavState(norm);
+      }
+
+      function render(now) {
+        const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+        lastNow = now;
+        const time = reducedMotion ? 1.2 : now * 0.001;
+
+        const norm = readTargetScroll();
+        if (reducedMotion) {
+          currentTau = targetTau;
+        } else {
+          const k = 1 - Math.exp(-dt / 0.145);
+          currentTau += (targetTau - currentTau) * k;
+        }
+
+        ctx.clearRect(0, 0, width, height);
+        drawBokeh(time);
+
+        const aFan = 1 - smoothstep(4.9, 6.4, currentTau);
+        const aBrush = bandOpacity(currentTau, 5.2, 6.7, 10.7, 12.2);
+        const aHalo = bandOpacity(currentTau, 11.4, 13.0, 16.8, 18.4);
+        const aIris = smoothstep(17.2, 19.0, currentTau);
+
+        drawHeroFan(aFan, time);
+        drawLibraryBrush(aBrush, currentTau, time);
+        drawHaloHourglass(aHalo, time);
+        drawRadialIris(aIris, currentTau, time);
+
+        applyBeats(currentTau, norm);
+
+        if (!reducedMotion) {
+          requestAnimationFrame(render);
+        }
+      }
+
+      if (reducedMotion) {
+        window.addEventListener('scroll', () => render(performance.now()), { passive: true });
+        render(performance.now());
+      } else {
+        requestAnimationFrame(render);
+      }
+
+      // Smooth jump navigation
+      function jumpToNorm(norm) {
+        const scrollable = Math.max(1, track.offsetHeight - window.innerHeight);
+        window.scrollTo({
+          top: scrollable * norm,
+          behavior: reducedMotion ? 'auto' : 'smooth'
+        });
+      }
+
+      document.querySelectorAll('[data-jump]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          jumpToNorm(parseFloat(btn.dataset.jump || '0'));
+        });
+      });
+
+      document.getElementById('brandHome').addEventListener('click', (e) => {
+        e.preventDefault();
+        jumpToNorm(0);
+      });
+
+      // Interactive screenshot tabs
+      const tabMeta = {
+        albums: {
+          title: 'Narrator 3.0 — Albums & Continue Listening',
+          caption: 'Continue listening, per-album timestamps, chapter list, and bookmarks'
+        },
+        viz: {
+          title: 'Narrator 3.0 — Now Playing & 16-Variant 3D Viz',
+          caption: 'Halo Disc visualizer (13/16) — pauses automatically when playback stops to save GPU'
+        },
+        readalong: {
+          title: 'Narrator 3.0 — Offline Whisper Read Along',
+          caption: 'Local Whisper transcription with live word highlight and click-to-jump seeking'
+        }
+      };
+
+      const tabButtons = Array.from(document.querySelectorAll('.tab-btn'));
+      const previewImgs = Array.from(document.querySelectorAll('.preview-img'));
+      const chromeTitle = document.getElementById('chromeTitle');
+      const previewCaption = document.getElementById('previewCaption');
+
+      tabButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.tab;
+          tabButtons.forEach((b) => {
+            const active = b === btn;
+            b.classList.toggle('active', active);
+            b.setAttribute('aria-selected', String(active));
+          });
+          previewImgs.forEach((img) => {
+            img.classList.toggle('active', img.dataset.panel === id);
+          });
+          if (tabMeta[id]) {
+            chromeTitle.textContent = tabMeta[id].title;
+            previewCaption.textContent = tabMeta[id].caption;
+          }
+        });
+      });
+
+      // Initial scramble trigger for Hero
+      setTimeout(() => {
+        beats[0].querySelectorAll('[data-scramble]').forEach(triggerScramble);
+      }, 120);
+    })();
+  </script>
+</body>
+</html>
