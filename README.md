@@ -4,7 +4,7 @@ A modern glassmorphic audiobook player with a 16-variant 3D visualizer and offli
 
 - **Download for Windows**: [Latest Release (.exe / Installer)](https://github.com/manusankar007/Narrator-3.0/releases/latest)
 - **Download for Android**: [Narrator 0.7.11 (Android APK)](https://github.com/manusankar007/Narrator-3.0/releases/tag/android-v0.7.11)
-- **Website**: [Narrator 3](https://sites.google.com/view/narrator-3/home)
+- **Website**: [Narrator 3.0 (Cinematic Showcase)](https://manusankar007.github.io/Narrator-3.0/) · [Google Sites](https://sites.google.com/view/narrator-3/home)
 - **Privacy Policy**: [PRIVACY.md](PRIVACY.md)
 
 ![Narrator 3.0 Albums & Sidebar Layout](assets/preview-albums.png)
